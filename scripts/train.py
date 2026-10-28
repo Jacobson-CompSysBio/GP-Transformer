@@ -32,6 +32,8 @@ from utils.loss import (
 )
 from utils.utils import *
 from utils.utils import EnvStratifiedSampler, str2bool
+from utils.backtest import calculate_outer_metrics, validate_and_order_outer_predictions
+import pandas as pd
 
 load_dotenv()
 os.environ["WANDB_PROJECT"] = os.getenv("WANDB_PROJECT")
@@ -171,6 +173,16 @@ def main():
     proxy_disjoint_from_leo = _get_arg_or_env(
         "proxy_disjoint_from_leo", "PROXY_DISJOINT_FROM_LEO", True, str2bool
     )
+    backtest_assignments_path = _get_arg_or_env(
+        "backtest_assignments_path", "BACKTEST_ASSIGNMENTS_PATH", None, str
+    )
+    backtest_fold_id = _get_arg_or_env("backtest_fold_id", "BACKTEST_FOLD_ID", None, str)
+    outer_audit_every = max(0, int(_get_arg_or_env("outer_audit_every", "OUTER_AUDIT_EVERY", 0, int)))
+    if val_scheme == "backtest":
+        if not backtest_assignments_path or not backtest_fold_id:
+            raise ValueError("VAL_SCHEME=backtest requires BACKTEST_ASSIGNMENTS_PATH and BACKTEST_FOLD_ID")
+        if proxy_validation_mode != "none":
+            raise ValueError("VAL_SCHEME=backtest requires PROXY_VALIDATION_MODE=none")
     calibration_mode = str(_get_arg_or_env("calibration_mode", "CALIBRATION_MODE", "none", str)).lower()
     calibration_enabled = calibration_mode == "env_affine"
     if calibration_enabled and not args.full_transformer:
@@ -207,6 +219,11 @@ def main():
             f"[INFO] Using proxy_same_tester validation: tester={proxy_tester}, "
             f"holdout_frac={proxy_holdout_frac:.2f}, seed={proxy_seed}"
         )
+    if is_main(rank) and val_scheme == "backtest":
+        print(
+            f"[INFO] Using nested backtest: fold={backtest_fold_id}, assignments={backtest_assignments_path}, "
+            f"inner LEO {leo_val_fraction*100:.0f}% (seed {args.seed}), outer_audit_every={outer_audit_every}"
+        )
     if is_main(rank) and proxy_validation_mode == "same_tester_novel_cross":
         print(
             f"[INFO] Logging proxy validation diagnostic beside primary validation: "
@@ -242,6 +259,8 @@ def main():
         proxy_holdout_frac=proxy_holdout_frac,
         proxy_seed=proxy_seed,
         proxy_disjoint_from_leo=proxy_disjoint_from_leo,
+        backtest_assignments_path=backtest_assignments_path,
+        backtest_fold_id=backtest_fold_id,
     )
     env_scaler = train_ds.scaler
     y_scalers = train_ds.label_scalers
@@ -273,9 +292,14 @@ def main():
         proxy_seed=proxy_seed,
         proxy_val_parent1s=proxy_val_parent1s,
         proxy_disjoint_from_leo=proxy_disjoint_from_leo,
+        backtest_assignments_path=backtest_assignments_path,
+        backtest_fold_id=backtest_fold_id,
         parent_vocab=parent_vocab,
     )
-    
+    if is_main(rank) and val_scheme == "backtest":
+        print(f"[INFO] Backtest inner train: {json.dumps(train_ds.backtest_info, sort_keys=True, default=str)}")
+        print(f"[INFO] Backtest inner val: n={len(val_ds):,}, envs={val_ds.env_id_tensor.unique().numel()}")
+
     if is_main(rank) and val_scheme == "leo":
         print(f"[INFO] Val samples: {len(val_ds):,}, Val envs: {val_ds.env_id_tensor.unique().numel()}")
     if is_main(rank) and val_scheme == "proxy_same_tester":
@@ -680,6 +704,83 @@ def main():
             return total_pred, rank_pred
         return preds, preds
 
+    ### nested backtest: outer-fold scoring ###
+    # The outer split is built lazily and is only ever scored: it never feeds the loss,
+    # early stopping or checkpoint selection (inner LEO does that).
+    outer_state = {"ds": None, "loader": None}
+    backtest_dir = Path("checkpoints") / wandb_run_name / "backtest"
+
+    def _outer_loader():
+        if outer_state["loader"] is None:
+            outer_ds = GxE_Dataset(
+                split="outer_val",
+                data_path="data/maize_data_2014-2023_vs_2024_v2/",
+                scaler=env_scaler,
+                y_scalers=y_scalers,
+                scale_targets=args.scale_targets,
+                g_input_type=g_input_type,
+                env_categorical_mode=env_categorical_mode,
+                marker_stats=marker_stats,
+                leo_val_fraction=leo_val_fraction,
+                leo_seed=args.seed,
+                val_scheme="backtest",
+                backtest_assignments_path=backtest_assignments_path,
+                backtest_fold_id=backtest_fold_id,
+                parent_vocab=parent_vocab,
+            )
+            if outer_ds.backtest_info["fold_assignments_sha256"] != train_ds.backtest_info["fold_assignments_sha256"]:
+                raise RuntimeError("Outer backtest split was built from different fold assignments than training")
+            outer_state["ds"] = outer_ds
+            outer_state["loader"] = DataLoader(
+                outer_ds,
+                batch_size=args.batch_size,
+                sampler=DistributedSampler(outer_ds, shuffle=False, drop_last=False),
+                pin_memory=True,
+                num_workers=0,
+            )
+        return outer_state["ds"], outer_state["loader"]
+
+    def _all_gather_var(t):
+        local_n = torch.tensor([t.shape[0]], device=device)
+        all_n = [torch.zeros_like(local_n) for _ in range(world_size)]
+        dist.all_gather(all_n, local_n)
+        padded = torch.zeros(max(int(n.item()) for n in all_n), device=device, dtype=t.dtype)
+        padded[:t.shape[0]] = t
+        gathered = [torch.zeros_like(padded) for _ in range(world_size)]
+        dist.all_gather(gathered, padded)
+        return torch.cat([gathered[i][:int(all_n[i].item())] for i in range(world_size)])
+
+    @torch.no_grad()
+    def score_outer():
+        """Collective: every rank must call. Returns (predictions, metrics) on rank 0, else (None, None)."""
+        outer_ds, loader = _outer_loader()
+        was_training = model.training
+        model.eval()
+        rows, total_preds, rank_preds = [], [], []
+        for xb, yb in loader:
+            xb = {k: v.to(device, non_blocking=True) for k, v in xb.items()}
+            total_pred, rank_pred = _prediction_tensors(model(xb))
+            rows.append(yb["row_index"].to(device).long())
+            total_preds.append(total_pred.squeeze(-1).float())
+            rank_preds.append(rank_pred.squeeze(-1).float())
+        row_index = _all_gather_var(torch.cat(rows))
+        total = _all_gather_var(torch.cat(total_preds))
+        rank_pred = _all_gather_var(torch.cat(rank_preds))
+        if was_training:
+            model.train()
+        if not is_main(rank):
+            return None, None
+        total, rank_pred = total.cpu().numpy(), rank_pred.cpu().numpy()
+        if args.scale_targets and y_scalers and "total" in y_scalers:
+            total = y_scalers["total"].inverse_transform(total)
+            rank_pred = y_scalers["total"].inverse_transform(rank_pred)
+        gathered = pd.DataFrame({"row_index": row_index.cpu().numpy(), "Pred": total, "RankPred": rank_pred})
+        meta_cols = ["row_index", "id", "Env", "Hybrid", "parent1", "parent2"]
+        predictions = validate_and_order_outer_predictions(
+            gathered, outer_ds.meta.loc[:, meta_cols], outer_ds.y_data["Yield_Mg_ha"].to_numpy(dtype=float)
+        )
+        return predictions, calculate_outer_metrics(predictions)
+
     ### training loop ###
     for epoch_num in range(max_epochs):
         train_sampler.set_epoch(epoch_num)
@@ -992,6 +1093,20 @@ def main():
                     "total_env_mse": proxy_total_env_mse,
                 }
 
+        # audit only: lets us measure what inner-LEO selection costs on the outer fold
+        outer_audit = None
+        if val_scheme == "backtest" and outer_audit_every and epoch_num % outer_audit_every == 0:
+            _, outer_audit = score_outer()
+            if is_main(rank):
+                backtest_dir.mkdir(parents=True, exist_ok=True)
+                audit_path = backtest_dir / "outer_audit.csv"
+                pd.DataFrame([{
+                    "epoch": epoch_num,
+                    "inner_val_env_pcc": val_env_pcc,
+                    "outer_env_pcc": outer_audit["env_pcc"],
+                    "outer_env_pcc_weighted": outer_audit["env_pcc_weighted"],
+                }]).to_csv(audit_path, mode="a", header=not audit_path.exists(), index=False)
+
         # log eval / early stop (only rank 0)
         if is_main(rank):
             log_epoch_payload = {
@@ -1016,6 +1131,8 @@ def main():
                 log_epoch_payload["val_proxy/total_env_mse"] = proxy_eval["total_env_mse"]
                 for k, v in proxy_eval["parts"].items():
                     log_epoch_payload[f"val_proxy/{k}"] = float(v)
+            if outer_audit is not None:
+                log_epoch_payload["outer_audit/env_pcc"] = outer_audit["env_pcc"]
             wandb.log(log_epoch_payload)
 
             val_loss_value = float(val_total.item())
@@ -1179,6 +1296,41 @@ def main():
                 f"val_env_pcc={val_env_pcc:.5f} | val_total_env_pcc={val_total_env_pcc:.5f} | "
                 f"val_total_env_mse={val_total_env_mse:.5f} | best_env_pcc={best_val_env_pcc:.5f} | "
                 f"elapsed={elapsed:.2f}m"
+            )
+
+    if val_scheme == "backtest":
+        # score the inner-LEO-selected checkpoint on the outer fold exactly once
+        dist.barrier()  # rank 0 has finished writing best_leo.pt
+        best_ckpt = torch.load(
+            Path("checkpoints") / wandb_run_name / "best_leo.pt", map_location=device, weights_only=False
+        )
+        getattr(model, "module", model).load_state_dict(best_ckpt["model"])
+        outer_predictions, outer_metrics = score_outer()
+        if is_main(rank):
+            backtest_dir.mkdir(parents=True, exist_ok=True)
+            outer_predictions.assign(
+                fold_id=backtest_fold_id, seed=args.seed, checkpoint_epoch=int(best_ckpt["epoch"])
+            ).to_csv(backtest_dir / "outer_oof_predictions.csv", index=False)
+            result = {
+                "schema_version": "cohort-backtest-result/v1",
+                "run_name": wandb_run_name,
+                "fold_id": backtest_fold_id,
+                "seed": int(args.seed),
+                "checkpoint": "best_leo",
+                "checkpoint_epoch": int(best_ckpt["epoch"]),
+                "inner_val_env_pcc": float(best_ckpt["val_env_avg_pearson"]),
+                **outer_metrics,
+                "assignments": {k: v for k, v in train_ds.backtest_info.items() if k != "inner_val_envs"},
+                "inner_val_envs": train_ds.backtest_info.get("inner_val_envs"),
+            }
+            with open(backtest_dir / "backtest_result.json", "w") as f:
+                json.dump(result, f, indent=2, sort_keys=True)
+            run.summary["backtest/env_pcc"] = outer_metrics["env_pcc"]
+            run.summary["backtest/checkpoint_epoch"] = int(best_ckpt["epoch"])
+            print(
+                f"[BACKTEST] fold={backtest_fold_id} outer env_pcc={outer_metrics['env_pcc']:.5f} "
+                f"({outer_metrics['n_envs_with_defined_pcc']} envs, {outer_metrics['n_rows']} rows) "
+                f"from best_leo epoch {int(best_ckpt['epoch'])} (inner LEO {float(best_ckpt['val_env_avg_pearson']):.5f})"
             )
 
     dist.barrier()
