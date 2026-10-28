@@ -22,6 +22,7 @@ from transformers import (
 from transformers.models.bert.configuration_bert import BertConfig
 
 from .utils import *
+from .data_integrity import extract_hybrid_series
 
 # categorical environment columns in X_* files
 ENV_CATEGORICAL_COLS = ("Irrigated", "Treatment", "Previous_Crop")
@@ -156,7 +157,7 @@ def summarize_proxy_same_tester_holdout(
     if "Year" not in x.columns:
         x["Year"] = x["Env"].astype(str).apply(_env_year_from_str)
     if "Hybrid" not in x.columns:
-        x["Hybrid"] = x["id"].astype(str).apply(extract_hybrid_name)
+        x["Hybrid"] = extract_hybrid_series(x["id"], x["Env"], source="proxy rows")
     if "parent1" not in x.columns or "parent2" not in x.columns:
         x["parent1"], x["parent2"] = split_hybrid_parents(x["Hybrid"])
 
@@ -207,7 +208,7 @@ def compute_proxy_same_tester_holdout(
     if "Year" not in x.columns:
         x["Year"] = x["Env"].astype(str).apply(_env_year_from_str)
     x = x[x["Year"] < test_year].copy()
-    x["Hybrid"] = x["id"].astype(str).apply(extract_hybrid_name)
+    x["Hybrid"] = extract_hybrid_series(x["id"], x["Env"], source="proxy rows")
     x["parent1"], x["parent2"] = split_hybrid_parents(x["Hybrid"])
 
     tester_rows = x[x["parent2"] == proxy_tester].copy()
@@ -357,7 +358,7 @@ class GxE_Dataset(Dataset):
 
         # derive Year from Env
         x_raw['Year'] = x_raw['Env'].astype(str).apply(_env_year_from_str)
-        x_raw['Hybrid'] = x_raw['id'].astype(str).apply(extract_hybrid_name)
+        x_raw["Hybrid"] = extract_hybrid_series(x_raw["id"], x_raw["Env"], source=f"X_{split}")
         x_raw['parent1'], x_raw['parent2'] = split_hybrid_parents(x_raw['Hybrid'])
 
         ### SPLIT MASK (ROLLING SETUP DEFAULTS) ###
