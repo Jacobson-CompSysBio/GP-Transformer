@@ -226,6 +226,24 @@ class DatasetSplitTests(unittest.TestCase):
             self.assertNotIn("parent1", train.e_cols)
             self.assertNotIn("parent2", train.e_cols)
 
+    def test_hyphenated_env_names_keep_exact_hybrid(self):
+        from utils.dataset import GxE_Dataset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_synthetic_gxe_data(root)
+            x = pd.read_csv(root / "X_train.csv")
+            x["id"] = x["id"].str.replace("LOC1_2019-", "TXH1-Dry_2019-", regex=False)
+            x["Env"] = x["Env"].replace({"LOC1_2019": "TXH1-Dry_2019"})
+            x.to_csv(root / "X_train.csv", index=False)
+
+            train = GxE_Dataset(split="train", data_path=f"{root}/", scale_targets=False)
+
+            hyphenated = train.meta[train.meta["Env"] == "TXH1-Dry_2019"]
+            self.assertGreater(len(hyphenated), 0)
+            self.assertEqual(set(hyphenated["parent1"]), {"P001", "P002", "P003", "P004"})
+            self.assertEqual(set(hyphenated["parent2"]), {"PHP02", "CHK01"})
+
     def test_unseen_parent_maps_to_unk(self):
         from utils.dataset import GxE_Dataset
 
