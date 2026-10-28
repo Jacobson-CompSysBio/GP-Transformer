@@ -473,8 +473,12 @@ class GxE_Dataset(Dataset):
         ], dim=1)
 
         ### BUILD FT. MATRICES ###
-        # drop metadata and accidental columns
-        feature_df = x_filt.drop(columns=['id', 'Env', 'Year', 'Hybrid', 'Yield_Mg_ha'], errors='ignore')
+        # drop metadata and accidental columns. parent1/parent2 are derived into x_raw
+        # above; leaving them in shifts the first env covariates into the marker block.
+        feature_df = x_filt.drop(
+            columns=['id', 'Env', 'Year', 'Hybrid', 'parent1', 'parent2', 'Yield_Mg_ha'],
+            errors='ignore',
+        )
 
         # sanity
         if feature_df.shape[1] < N_ENV:
@@ -506,6 +510,13 @@ class GxE_Dataset(Dataset):
         g_dosage = (g_block * 2.0).astype(np.float32)  # convert from [0, 0.5, 1] -> [0, 1, 2]
         self.g_raw_dosage = g_dosage
         g_dosage_np = g_dosage.to_numpy(dtype=np.float32)
+        # out-of-range dosages mean env columns leaked into the marker block; vocab=3
+        # embeddings are not bounds-checked on ROCm, so fail here instead.
+        if g_dosage_np.size and (g_dosage_np.min() < 0.0 or g_dosage_np.max() > 2.0):
+            raise ValueError(
+                f"Marker dosages must lie in [0, 2]; got min={g_dosage_np.min():.3f}, "
+                f"max={g_dosage_np.max():.3f}. Check marker/env column slicing."
+            )
         self.g_additive = (g_dosage_np - 1.0).astype(np.float32)
         self.g_dominance = (1.0 - np.abs(g_dosage_np - 1.0)).astype(np.float32)
         self.marker_stats = None

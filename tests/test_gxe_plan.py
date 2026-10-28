@@ -202,6 +202,30 @@ class DatasetSplitTests(unittest.TestCase):
             self.assertTrue((train.meta["Year"] < 2024).all())
             self.assertTrue((val.meta["Year"] < 2024).all())
 
+    def test_parent_metadata_does_not_shift_marker_and_env_blocks(self):
+        from utils.dataset import GxE_Dataset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_synthetic_gxe_data(root)
+            data_path = f"{root}/"
+
+            train = GxE_Dataset(
+                split="train",
+                data_path=data_path,
+                scale_targets=False,
+                val_scheme="leo",
+                leo_val_fraction=0.40,
+                leo_seed=11,
+            )
+
+            self.assertEqual(list(train.g_data.columns), ["m0", "m1", "m2"])
+            self.assertTrue(set(np.unique(train.g_data.to_numpy())) <= {0, 1, 2})
+            self.assertIn("env_000", train.e_cols)
+            self.assertIn("env_001", train.e_cols)
+            self.assertNotIn("parent1", train.e_cols)
+            self.assertNotIn("parent2", train.e_cols)
+
     def test_unseen_parent_maps_to_unk(self):
         from utils.dataset import GxE_Dataset
 
