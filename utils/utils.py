@@ -122,6 +122,9 @@ def parse_args():
     p.add_argument("--outer_audit_every", type=int, default=None,
                    help="Backtest only: also score the outer fold every N epochs for auditing. "
                         "Logged, never used for selection. 0 disables.")
+    p.add_argument("--max_train_minutes", type=float, default=None,
+                   help="Stop training after this many minutes so post-training scoring runs "
+                        "inside the Slurm limit. 0 disables.")
     p.add_argument("--leo_val", type=str2bool, default=False,
                    help="Use Leave-Environment-Out validation (hold out entire environments, not years)")
     p.add_argument("--leo_val_fraction", type=float, default=0.15,

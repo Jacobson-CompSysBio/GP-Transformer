@@ -178,6 +178,9 @@ def main():
     )
     backtest_fold_id = _get_arg_or_env("backtest_fold_id", "BACKTEST_FOLD_ID", None, str)
     outer_audit_every = max(0, int(_get_arg_or_env("outer_audit_every", "OUTER_AUDIT_EVERY", 0, int)))
+    # stop cleanly before the Slurm limit so post-training scoring still runs; 0 disables
+    max_train_minutes = float(_get_arg_or_env("max_train_minutes", "MAX_TRAIN_MINUTES", 0, float))
+    stop_reason = "max_epochs"
     if val_scheme == "backtest":
         if not backtest_assignments_path or not backtest_fold_id:
             raise ValueError("VAL_SCHEME=backtest requires BACKTEST_ASSIGNMENTS_PATH and BACKTEST_FOLD_ID")
@@ -731,10 +734,12 @@ def main():
             if outer_ds.backtest_info["fold_assignments_sha256"] != train_ds.backtest_info["fold_assignments_sha256"]:
                 raise RuntimeError("Outer backtest split was built from different fold assignments than training")
             outer_state["ds"] = outer_ds
+            # strided shard without DistributedSampler padding: every row is predicted
+            # exactly once, so batch-shape float noise can never produce two answers
             outer_state["loader"] = DataLoader(
                 outer_ds,
                 batch_size=args.batch_size,
-                sampler=DistributedSampler(outer_ds, shuffle=False, drop_last=False),
+                sampler=list(range(rank, len(outer_ds), world_size)),
                 pin_memory=True,
                 num_workers=0,
             )
@@ -754,12 +759,15 @@ def main():
     def score_outer():
         """Collective: every rank must call. Returns (predictions, metrics) on rank 0, else (None, None)."""
         outer_ds, loader = _outer_loader()
-        was_training = model.training
-        model.eval()
+        # bypass the DDP wrapper: shards may differ by one batch, and DDP's forward
+        # can issue collectives that would then deadlock
+        net = getattr(model, "module", model)
+        was_training = net.training
+        net.eval()
         rows, total_preds, rank_preds = [], [], []
         for xb, yb in loader:
             xb = {k: v.to(device, non_blocking=True) for k, v in xb.items()}
-            total_pred, rank_pred = _prediction_tensors(model(xb))
+            total_pred, rank_pred = _prediction_tensors(net(xb))
             rows.append(yb["row_index"].to(device).long())
             total_preds.append(total_pred.squeeze(-1).float())
             rank_preds.append(rank_pred.squeeze(-1).float())
@@ -767,7 +775,7 @@ def main():
         total = _all_gather_var(torch.cat(total_preds))
         rank_pred = _all_gather_var(torch.cat(rank_preds))
         if was_training:
-            model.train()
+            net.train()
         if not is_main(rank):
             return None, None
         total, rank_pred = total.cpu().numpy(), rank_pred.cpu().numpy()
@@ -1283,6 +1291,11 @@ def main():
             if last_improved > early_stop:
                 print(f"*** no improvement for {early_stop} steps, stopping ***")
                 stop_flag[0] = 1
+                stop_reason = "early_stop"
+            elif max_train_minutes and (time.time() - t0) / 60 > max_train_minutes:
+                print(f"*** training time budget of {max_train_minutes:g} min reached, stopping ***")
+                stop_flag[0] = 1
+                stop_reason = "time_budget"
         # broadcast stop flag to all ranks
         dist.broadcast(stop_flag, src=0)
         if stop_flag.item() == 1:
@@ -1319,6 +1332,8 @@ def main():
                 "checkpoint": "best_leo",
                 "checkpoint_epoch": int(best_ckpt["epoch"]),
                 "inner_val_env_pcc": float(best_ckpt["val_env_avg_pearson"]),
+                "last_epoch": int(epoch_num),
+                "stop_reason": stop_reason,
                 **outer_metrics,
                 "assignments": {k: v for k, v in train_ds.backtest_info.items() if k != "inner_val_envs"},
                 "inner_val_envs": train_ds.backtest_info.get("inner_val_envs"),

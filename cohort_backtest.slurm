@@ -38,6 +38,7 @@ FOLDS=(cohort_2014_2015 cohort_2016_2017 cohort_2018_2019 cohort_2020_2021 cohor
 export BACKTEST_FOLD_ID="${BACKTEST_FOLD_ID:-${FOLDS[${SLURM_ARRAY_TASK_ID:-4}]}}"
 export BACKTEST_ASSIGNMENTS_PATH="${BACKTEST_ASSIGNMENTS_PATH:-data/results/cohort_cv00/v1/assignments.csv.gz}"
 export OUTER_AUDIT_EVERY="${OUTER_AUDIT_EVERY:-25}"  # audit-only outer scores; never used for selection
+export MAX_TRAIN_MINUTES="${MAX_TRAIN_MINUTES:-105}"  # leaves time for outer scoring inside -t 02:00:00
 export VAL_SCHEME=backtest
 export PROXY_VALIDATION_MODE=none
 export LEO_VAL_FRACTION="${LEO_VAL_FRACTION:-0.15}"
@@ -191,6 +192,7 @@ srun -N ${SLURM_NNODES} \
         --backtest_assignments_path $BACKTEST_ASSIGNMENTS_PATH \
         --backtest_fold_id $BACKTEST_FOLD_ID \
         --outer_audit_every $OUTER_AUDIT_EVERY \
+        --max_train_minutes $MAX_TRAIN_MINUTES \
         --calibration_mode $CALIBRATION_MODE \
         --calibration_start_epoch $CALIBRATION_START_EPOCH \
         --calibration_ramp_epochs $CALIBRATION_RAMP_EPOCHS \
