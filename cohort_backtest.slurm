@@ -10,9 +10,12 @@
 #SBATCH --open-mode=truncate # Overwrite .out/.err
 
 # Two-year-cohort CV00 backtest: one array task per held-out cohort.
-# Inner LEO (15% of the fold's training envs) selects the checkpoint; the outer
-# cohort is scored once afterwards (checkpoints/<run>/backtest/). The 2024 test
-# set is never evaluated here.
+# Inner validation holds out 15% of the fold's training envs and ~15% of its rows
+# by parent1 group. Two selectors are tracked on the same trajectory: 'leo' (known
+# hybrids in held-out envs) and 'novel' (held-out hybrids in held-out envs). Each
+# one's best checkpoint is scored once on the outer cohort afterwards
+# (checkpoints/<run>/backtest/). The 2024 test set is never evaluated here.
+# INNER_HOLDOUT_PARENT1_FRAC=0 restores the plain-LEO setup.
 #
 # Build folds first:
 #   python scripts/build_cohort_folds.py --output-dir data/results/cohort_cv00/v1
@@ -39,6 +42,10 @@ export BACKTEST_FOLD_ID="${BACKTEST_FOLD_ID:-${FOLDS[${SLURM_ARRAY_TASK_ID:-4}]}
 export BACKTEST_ASSIGNMENTS_PATH="${BACKTEST_ASSIGNMENTS_PATH:-data/results/cohort_cv00/v1/assignments.csv.gz}"
 export OUTER_AUDIT_EVERY="${OUTER_AUDIT_EVERY:-25}"  # audit-only outer scores; never used for selection
 export MAX_TRAIN_MINUTES="${MAX_TRAIN_MINUTES:-105}"  # leaves time for outer scoring inside -t 02:00:00
+# novel-hybrid inner cell: held-out parent1 groups (~15% of training rows) in the held-out LEO envs
+export INNER_HOLDOUT_PARENT1_FRAC="${INNER_HOLDOUT_PARENT1_FRAC:-0.15}"
+export INNER_SELECTOR="${INNER_SELECTOR:-novel}"
+export MARKER_MASK_PROB="${MARKER_MASK_PROB:-0}"
 export VAL_SCHEME=backtest
 export PROXY_VALIDATION_MODE=none
 export LEO_VAL_FRACTION="${LEO_VAL_FRACTION:-0.15}"
@@ -193,6 +200,9 @@ srun -N ${SLURM_NNODES} \
         --backtest_fold_id $BACKTEST_FOLD_ID \
         --outer_audit_every $OUTER_AUDIT_EVERY \
         --max_train_minutes $MAX_TRAIN_MINUTES \
+        --inner_holdout_parent1_frac $INNER_HOLDOUT_PARENT1_FRAC \
+        --inner_selector $INNER_SELECTOR \
+        --marker_mask_prob $MARKER_MASK_PROB \
         --calibration_mode $CALIBRATION_MODE \
         --calibration_start_epoch $CALIBRATION_START_EPOCH \
         --calibration_ramp_epochs $CALIBRATION_RAMP_EPOCHS \

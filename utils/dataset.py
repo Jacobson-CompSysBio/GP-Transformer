@@ -147,6 +147,20 @@ def compute_leo_val_envs(
     return val_envs
 
 
+def compute_inner_holdout_parent1s(pool: pd.DataFrame, row_fraction: float, seed: int = 1) -> set[str]:
+    """Pick whole parent1 groups covering about `row_fraction` of the pool's rows.
+
+    Grouping by parent1 keeps sibling crosses together, so held-out hybrids have
+    first parents unseen in inner training, as most outer-cohort hybrids do.
+    """
+    rows_per_parent1 = pool['parent1'].astype(str).value_counts().sort_index()
+    rng = np.random.default_rng(seed + 7919)  # decorrelated from the LEO env draw
+    order = rng.permutation(len(rows_per_parent1))
+    cumulative = rows_per_parent1.iloc[order].cumsum()
+    n_groups = int(np.searchsorted(cumulative.to_numpy(), row_fraction * len(pool))) + 1
+    return set(cumulative.index[:n_groups])
+
+
 def summarize_proxy_same_tester_holdout(
     x_raw: pd.DataFrame,
     holdout_parent1s: set[str],
@@ -267,6 +281,10 @@ class GxE_Dataset(Dataset):
                  proxy_disjoint_from_leo: bool = False,
                  backtest_assignments_path: Optional[str] = None,
                  backtest_fold_id: Optional[str] = None,
+                 inner_holdout_parent1_frac: float = 0.0,
+                 inner_val_parent1s: Optional[set[str]] = None,
+                 inner_val_cell: str = "known",
+                 inner_min_novel_hybrids_per_env: int = 10,
                  parent_vocab: Optional[Dict[str, int]] = None,
                  decomposition_path: Optional[str] = None,
                  decomposition_payload: Optional[Dict[str, object]] = None,
@@ -302,6 +320,13 @@ class GxE_Dataset(Dataset):
                 zero-based physical X_train row. 'train' rows are split by inner LEO into
                 train/val; 'validation' rows form the outer_val split.
             backtest_fold_id (Optional[str]): fold_id selected from the assignments file
+            inner_holdout_parent1_frac (float): backtest only. If > 0, also hold out parent1
+                groups covering about this fraction of outer-train rows: their rows leave inner
+                training entirely, so inner validation splits into 'known' (training hybrids in
+                held-out LEO envs) and 'novel' (held-out hybrids in held-out LEO envs) cells.
+            inner_val_parent1s (Optional[set[str]]): precomputed held-out parent1s from train split
+            inner_val_cell (str): 'known' or 'novel'; which inner cell split='val' returns
+            inner_min_novel_hybrids_per_env (int): drop novel-cell envs with fewer distinct hybrids
             parent_vocab (Optional[Dict[str, int]]): train-fitted parent vocabulary, with 0 reserved for UNK
             decomposition_path (Optional[str]): JSON from fit_decomposition.py for SINN-style targets
             decomposition_payload (Optional[Dict[str, object]]): pre-loaded decomposition dict
@@ -321,6 +346,15 @@ class GxE_Dataset(Dataset):
         self.backtest_assignments_path = backtest_assignments_path
         self.backtest_fold_id = str(backtest_fold_id).strip() if backtest_fold_id is not None else None
         self.backtest_info: Optional[Dict[str, object]] = None
+        self.inner_holdout_parent1_frac = float(inner_holdout_parent1_frac)
+        self.inner_val_parent1s = set(inner_val_parent1s) if inner_val_parent1s is not None else None
+        self.inner_val_cell = str(inner_val_cell).strip().lower()
+        if self.inner_val_cell not in {"known", "novel"}:
+            raise ValueError(f"inner_val_cell must be 'known' or 'novel' (got {inner_val_cell!r})")
+        if not 0.0 <= self.inner_holdout_parent1_frac < 1.0:
+            raise ValueError(f"inner_holdout_parent1_frac must be in [0, 1) (got {inner_holdout_parent1_frac})")
+        if self.inner_val_cell == "novel" and self.inner_holdout_parent1_frac <= 0.0:
+            raise ValueError("inner_val_cell='novel' requires inner_holdout_parent1_frac > 0")
         if self.val_scheme == "backtest" and split in ("train", "val", "outer_val"):
             if not self.backtest_assignments_path or not self.backtest_fold_id:
                 raise ValueError(
@@ -475,20 +509,41 @@ class GxE_Dataset(Dataset):
                     )
                 self.leo_val_envs = set(leo_val_envs)
                 in_leo_env = x_raw['Env'].isin(self.leo_val_envs)
-                inner_train_mask = outer_train_mask & ~in_leo_env
-                inner_val_mask = outer_train_mask & in_leo_env
+                held_parent1 = pd.Series(False, index=x_raw.index)
+                if self.inner_holdout_parent1_frac > 0.0:
+                    if self.inner_val_parent1s is None:
+                        self.inner_val_parent1s = compute_inner_holdout_parent1s(
+                            x_raw.loc[outer_train_mask], self.inner_holdout_parent1_frac, seed=leo_seed,
+                        )
+                    held_parent1 = x_raw['parent1'].isin(self.inner_val_parent1s)
+                inner_train_mask = outer_train_mask & ~in_leo_env & ~held_parent1
+                known_val_mask = outer_train_mask & in_leo_env & ~held_parent1
+                novel_val_mask = outer_train_mask & in_leo_env & held_parent1
+                if bool(novel_val_mask.any()):
+                    hybrids_per_env = x_raw.loc[novel_val_mask].groupby('Env')['Hybrid'].nunique()
+                    thin_envs = hybrids_per_env[hybrids_per_env < inner_min_novel_hybrids_per_env].index
+                    novel_val_mask &= ~x_raw['Env'].isin(thin_envs)
+                inner_val_mask = novel_val_mask if self.inner_val_cell == "novel" else known_val_mask
                 if not bool(inner_train_mask.any()) or not bool(inner_val_mask.any()):
-                    raise ValueError("Nested backtest inner LEO produced an empty train or val split")
+                    raise ValueError(
+                        f"Nested backtest inner split produced an empty train or {self.inner_val_cell} val split"
+                    )
                 if bool(((inner_train_mask | inner_val_mask) & outer_validation_mask).any()):
                     raise RuntimeError("Nested backtest leakage guard: outer validation rows entered an inner split")
+                if set(x_raw.loc[novel_val_mask, 'Hybrid']) & set(x_raw.loc[inner_train_mask, 'Hybrid']):
+                    raise RuntimeError("Nested backtest leakage guard: novel inner hybrids appear in inner training")
                 keep_mask = inner_train_mask if split == "train" else inner_val_mask
                 self.backtest_info.update({
-                    "split_role": "inner_train" if split == "train" else "inner_validation",
+                    "split_role": "inner_train" if split == "train" else f"inner_validation_{self.inner_val_cell}",
                     "inner_leo_fraction": float(leo_val_fraction),
                     "inner_leo_seed": int(leo_seed),
                     "inner_val_envs": sorted(str(e) for e in self.leo_val_envs),
+                    "inner_holdout_parent1_frac": self.inner_holdout_parent1_frac,
+                    "n_inner_holdout_parent1s": len(self.inner_val_parent1s or ()),
                     "n_inner_train_rows": int(inner_train_mask.sum()),
-                    "n_inner_validation_rows": int(inner_val_mask.sum()),
+                    "n_inner_known_validation_rows": int(known_val_mask.sum()),
+                    "n_inner_novel_validation_rows": int(novel_val_mask.sum()),
+                    "n_inner_novel_validation_envs": int(x_raw.loc[novel_val_mask, 'Env'].nunique()),
                 })
         else:
             self.leo_val_envs = None

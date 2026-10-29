@@ -21,4 +21,5 @@ class Config:
     calibration_mode: str = "none" # "none" or "env_affine"
     use_parent_embeddings: bool = False
     use_dual_channel: bool = False
+    marker_mask_prob: float = 0.0 # train-time fraction of marker tokens reduced to position-only
     n_parents: int = 1

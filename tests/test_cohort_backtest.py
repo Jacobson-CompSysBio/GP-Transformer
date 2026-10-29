@@ -120,6 +120,82 @@ class BacktestDatasetTests(unittest.TestCase):
             _, y = outer[0]
             self.assertEqual(int(y["row_index"]), int(outer.meta["row_index"].iloc[0]))
 
+    def test_inner_hybrid_holdout_separates_known_and_novel_cells(self):
+        from utils.dataset import GxE_Dataset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            assignments_path = _write_cohort_panel(root)
+            common = dict(
+                data_path=f"{root}/", scale_targets=False, val_scheme="backtest",
+                backtest_assignments_path=str(assignments_path), backtest_fold_id="cohort_2022_2023",
+                leo_val_fraction=0.40, leo_seed=11, inner_holdout_parent1_frac=0.30,
+                inner_min_novel_hybrids_per_env=1,
+            )
+            train = GxE_Dataset(split="train", **common)
+            shared = dict(scaler=train.scaler, leo_val_envs=train.leo_val_envs,
+                          inner_val_parent1s=train.inner_val_parent1s, parent_vocab=train.parent_vocab)
+            known = GxE_Dataset(split="val", inner_val_cell="known", **shared, **common)
+            novel = GxE_Dataset(split="val", inner_val_cell="novel", **shared, **common)
+
+            held = train.inner_val_parent1s
+            self.assertTrue(held)
+            self.assertFalse(set(train.meta["parent1"]) & held)
+            self.assertTrue(set(novel.meta["parent1"]) <= held)
+            self.assertFalse(set(known.meta["parent1"]) & held)
+            self.assertFalse(set(novel.meta["Hybrid"]) & set(train.meta["Hybrid"]))
+            self.assertEqual(set(known.meta["Env"]), set(novel.meta["Env"]))
+            self.assertFalse(set(train.meta["Env"]) & set(known.meta["Env"]))
+            self.assertFalse(set(known.meta["row_index"]) & set(novel.meta["row_index"]))
+
+    def test_novel_cell_requires_hybrid_holdout(self):
+        from utils.dataset import GxE_Dataset
+
+        with self.assertRaises(ValueError):
+            GxE_Dataset(split="val", data_path="unused/", val_scheme="backtest",
+                        backtest_assignments_path="a.csv", backtest_fold_id="f", inner_val_cell="novel")
+
+
+class InnerHoldoutTests(unittest.TestCase):
+    def test_parent1_groups_cover_requested_row_fraction(self):
+        from utils.dataset import compute_inner_holdout_parent1s
+
+        pool = pd.DataFrame({"parent1": [f"P{i % 40:02d}" for i in range(4000)]})
+        held = compute_inner_holdout_parent1s(pool, 0.15, seed=3)
+        covered = pool["parent1"].isin(held).mean()
+        self.assertGreaterEqual(covered, 0.15)
+        self.assertLess(covered, 0.15 + 1 / 40 + 1e-9)
+        self.assertEqual(held, compute_inner_holdout_parent1s(pool, 0.15, seed=3))
+        self.assertNotEqual(held, compute_inner_holdout_parent1s(pool, 0.15, seed=4))
+
+
+@unittest.skipIf(not HAS_DATASET_RUNTIME, "torch/transformers are required for model tests")
+class MarkerMaskTests(unittest.TestCase):
+    def test_masking_applies_only_in_training(self):
+        import torch
+        from models.config import Config
+        from models.model import FullTransformer
+
+        torch.manual_seed(0)
+        config = Config(block_size=6, n_env_fts=5, n_embd=16, n_gxe_layer=1, n_head=4,
+                        dropout=0.0, marker_mask_prob=0.5)
+        model = FullTransformer(config, mlp_type="dense")
+        x = {
+            "g_data": torch.randint(0, 3, (4, 6)),
+            "e_data": torch.ones(4, 5),
+            "parent_ids": torch.zeros(4, 2, dtype=torch.long),
+            "g_additive": torch.zeros(4, 6),
+            "g_dominance": torch.ones(4, 6),
+        }
+        model.eval()
+        with torch.no_grad():
+            self.assertTrue(torch.equal(model(x), model(x)))
+        model.train()
+        with torch.no_grad():
+            self.assertFalse(torch.allclose(model(x), model(x)))
+        with self.assertRaises(ValueError):
+            FullTransformer(Config(block_size=6, n_env_fts=5, n_embd=16, n_head=4, marker_mask_prob=1.0))
+
 
 if __name__ == "__main__":
     unittest.main()

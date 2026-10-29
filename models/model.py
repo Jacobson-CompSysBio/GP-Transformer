@@ -65,6 +65,9 @@ class FullTransformer(nn.Module):
         self.debug_probe = bool(getattr(config, "debug_probe", False))
         self.use_parent_embeddings = bool(getattr(config, "use_parent_embeddings", False))
         self.use_dual_channel = bool(getattr(config, "use_dual_channel", False))
+        self.marker_mask_prob = float(getattr(config, "marker_mask_prob", 0.0))
+        if not 0.0 <= self.marker_mask_prob < 1.0:
+            raise ValueError(f"config.marker_mask_prob must be in [0, 1) (got {self.marker_mask_prob})")
         self.n_parent_tokens = 2 if self.use_parent_embeddings and int(getattr(config, "n_parents", 1)) > 1 else 0
         if self.g_input_type not in {"tokens", "grm"}:
             raise ValueError(f"config.g_input_type must be 'tokens' or 'grm' (got {self.g_input_type})")
@@ -200,6 +203,12 @@ class FullTransformer(nn.Module):
         else:
             _debug_note(self.debug_probe, "fulltf.build_tokens.before_g_scalar_proj")
             g_tok = self.g_scalar_proj(g.float().unsqueeze(-1))  # (B, Tm, C)
+        if self.training and self.marker_mask_prob > 0.0:
+            # hide each locus's dosage independently per example; the positional code
+            # added below still marks the locus, so the token reads as "unknown dosage".
+            # Exact-genotype lookups get unreliable, favoring transferable marker effects.
+            keep = torch.rand(B, Tm, 1, device=g_tok.device) >= self.marker_mask_prob
+            g_tok = g_tok * keep.to(g_tok.dtype)
         _debug_stage(self.debug_probe, "fulltf.g_tok", g_tok)
         _debug_note(self.debug_probe, "fulltf.build_tokens.before_e_proj")
         e_tok = self.e_proj(e.unsqueeze(-1))           # (B, Feats, C)

@@ -37,15 +37,22 @@ def main(argv: list[str] | None = None) -> int:
             "outer_env_pcc": result["env_pcc"],
             "outer_env_pcc_weighted": result["env_pcc_weighted"],
             "n_outer_envs": result["n_envs_with_defined_pcc"],
+            "stop_reason": result.get("stop_reason"),
         }
+        # v2 results score every inner selector's checkpoint on the same trajectory
+        for name, sel in result.get("selectors", {}).items():
+            row[f"outer_{name}"] = sel["env_pcc"]
+            row[f"epoch_{name}"] = sel["checkpoint_epoch"]
         audit_path = result_path.parent / "outer_audit.csv"
         if audit_path.exists():
             audit = pd.read_csv(audit_path)
             row["audit_best_outer_env_pcc"] = float(audit["outer_env_pcc"].max())
             row["audit_best_epoch"] = int(audit.loc[audit["outer_env_pcc"].idxmax(), "epoch"])
-            row["audit_spearman_inner_vs_outer"] = float(
-                audit["inner_val_env_pcc"].corr(audit["outer_env_pcc"], method="spearman")
-            ) if len(audit) > 2 else float("nan")
+            for column, label in (("inner_val_env_pcc", "leo"), ("inner_novel_val_env_pcc", "novel")):
+                if column in audit and audit[column].notna().sum() > 2:
+                    row[f"audit_spearman_{label}_vs_outer"] = float(
+                        audit[column].corr(audit["outer_env_pcc"], method="spearman")
+                    )
         rows.append(row)
     if not rows:
         print("no backtest results found")
@@ -63,13 +70,19 @@ def main(argv: list[str] | None = None) -> int:
         n=("seed", "size"), outer_mean=("outer_env_pcc", "mean"), outer_sd=("outer_env_pcc", "std"),
         inner_mean=("inner_val_env_pcc", "mean"),
     )
+    selector_cols = [c for c in ("outer_leo", "outer_novel", "audit_best_outer_env_pcc") if c in runs]
+    for column in selector_cols:
+        by_fold[column] = runs.groupby("fold_id")[column].mean()
     if "ridge_env_pcc" in runs:
         by_fold["ridge"] = runs.groupby("fold_id")["ridge_env_pcc"].first()
     print("\nper fold:\n" + by_fold.to_string(float_format="%.4f"))
     complete = by_fold["n"].min() == by_fold["n"].max()
-    print(f"\nmean over folds (uniform): outer {by_fold['outer_mean'].mean():.4f}"
+    extra = "".join(f", {c} {by_fold[c].mean():.4f}" for c in selector_cols)
+    print(f"\nmean over folds (uniform): outer {by_fold['outer_mean'].mean():.4f}" + extra
           + (f", ridge {by_fold['ridge'].mean():.4f}" if "ridge" in by_fold else "")
           + ("" if complete else "  [WARNING: unequal runs per fold]"))
+    if "audit_best_outer_env_pcc" in by_fold:
+        print("audit_best_outer_env_pcc picks the epoch using the outer fold itself: an upper bound, not a result")
     if args.output:
         runs.to_csv(args.output, index=False)
     return 0

@@ -61,6 +61,9 @@ def parse_args():
                    help="Add P1/P2 parent ID tokens. Disabled by default.")
     p.add_argument("--use_dual_channel", type=str2bool, default=False,
                    help="Use additive and dominance marker channels instead of token/scalar marker projection.")
+    p.add_argument("--marker_mask_prob", type=float, default=None,
+                   help="FullTransformer, training only: fraction of marker tokens per example whose "
+                        "dosage content is zeroed (position kept). 0 disables.")
 
     p.add_argument("--detach_ymean", type=str2bool, default=True)
     p.add_argument("--lambda_ymean", type=float, default=0.5)
@@ -122,6 +125,12 @@ def parse_args():
     p.add_argument("--outer_audit_every", type=int, default=None,
                    help="Backtest only: also score the outer fold every N epochs for auditing. "
                         "Logged, never used for selection. 0 disables.")
+    p.add_argument("--inner_holdout_parent1_frac", type=float, default=None,
+                   help="Backtest only: hold out parent1 groups covering about this fraction of training "
+                        "rows, adding a novel-hybrid inner validation cell. 0 disables.")
+    p.add_argument("--inner_selector", type=str, default=None, choices=["leo", "novel"],
+                   help="Backtest only: inner cell whose best checkpoint is the primary result "
+                        "(default: novel when the hybrid holdout is on, else leo). Both are scored.")
     p.add_argument("--max_train_minutes", type=float, default=None,
                    help="Stop training after this many minutes so post-training scoring runs "
                         "inside the Slurm limit. 0 disables.")
@@ -218,6 +227,10 @@ def make_run_name(args) -> str:
     cal = "affcal+" if getattr(args, "calibration_mode", "none") == "env_affine" else ""
     parent = "parent+" if getattr(args, "use_parent_embeddings", False) else ""
     dual = "adddom+" if getattr(args, "use_dual_channel", False) else ""
+    mmask = _get_arg_env("marker_mask_prob", "MARKER_MASK_PROB", 0.0, float) or 0.0
+    dual += f"mmask{mmask:g}+" if mmask > 0 else ""
+    inner_p1 = _get_arg_env("inner_holdout_parent1_frac", "INNER_HOLDOUT_PARENT1_FRAC", 0.0, float) or 0.0
+    dual += f"innerhyb{inner_p1:g}+" if val_scheme == "backtest" and inner_p1 > 0 else ""
     # Contrastive mode can come from args or environment.
     # Keep this robust to legacy boolean-style values.
     contrastive_mode_raw = _get_arg_env("contrastive_mode", "CONTRASTIVE_MODE", "none", str)

@@ -57,6 +57,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--assignments", required=True)
     parser.add_argument("--lam", type=float, default=1.0, help="Ridge penalty relative to mean kernel diagonal.")
     parser.add_argument("--output", required=True, help="CSV of per-fold ridge metrics.")
+    parser.add_argument("--oof-output", default=None,
+                        help="Optional CSV.GZ of per-row validation predictions (fold_id,row_index,Env,Pred).")
     args = parser.parse_args(argv)
 
     data_dir = Path(args.data_dir)
@@ -67,10 +69,12 @@ def main(argv: list[str] | None = None) -> int:
     meta["yc"] = meta["Yield_Mg_ha"] - meta.groupby("Env")["Yield_Mg_ha"].transform("mean")
 
     assignments = pd.read_csv(args.assignments)
-    rows = []
+    rows, oof = [], []
     for fold_id, fold in assignments.groupby("fold_id", sort=False):
         train = meta.iloc[fold.loc[fold["role"] == "train", "row_index"].to_numpy()]
-        val = meta.iloc[fold.loc[fold["role"] == "validation", "row_index"].to_numpy()].copy()
+        val_index = fold.loc[fold["role"] == "validation", "row_index"].to_numpy()
+        val = meta.iloc[val_index].copy()
+        val["row_index"] = val_index
         hybrid_means = train.groupby("Hybrid")["yc"].mean()
         val_hybrids = val["Hybrid"].unique()
         pred = ridge_predict(G, names, hybrid_means.index, hybrid_means.to_numpy(), val_hybrids, args.lam)
@@ -78,11 +82,14 @@ def main(argv: list[str] | None = None) -> int:
         val["Actual"] = val["Yield_Mg_ha"]
         metrics = calculate_outer_metrics(val)
         rows.append({"fold_id": fold_id, "model": "ridge_g_only", "lam": args.lam, **metrics})
+        oof.append(val[["row_index", "Env", "Pred"]].assign(fold_id=fold_id))
         print(f"{fold_id}: ridge env_pcc {metrics['env_pcc']:.4f} ({metrics['n_envs_with_defined_pcc']} envs)")
 
     out = Path(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(rows).to_csv(out, index=False)
+    if args.oof_output:
+        pd.concat(oof).to_csv(args.oof_output, index=False)
     print(json.dumps({"wrote": str(out)}))
     return 0
 
