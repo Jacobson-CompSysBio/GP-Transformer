@@ -322,7 +322,30 @@ Side reads:   - Marker-mask pilot (MARKER_MASK_PROB=0.2, seed 1, 5 folds) is exp
               - Ridge blend on the 15 control runs (within-env z-scores, w = 0.5, untuned): if it
                 beats both novel-selected transformer and ridge by >= 0.01 on the fold mean, the
                 ridge-anchored design goes first in the architecture phase.
-Outcome:      (pending)
+Outcome:      (2026-10-29, 14/15 control runs: cohort_2014_2015 seed 3 hung at startup on a bad node,
+              RSMI mutex; rerun job 5794956. No bar can flip on that run.)
+              Bar 1 FAIL: novel-selected 0.1117 vs LEO-selected 0.1100 (+0.002; bar +0.01); novel >= LEO
+              in 4/5 folds.
+              Bar 2 FAIL: per-run audit-best 0.1421, gap 0.030 (bar <= 0.02).
+              Bar 3 FAIL: seed-mean Spearman(novel, outer) > 0 in 3/5 folds (0.66, 0.01, 0.19, -0.17,
+              -0.45).
+              Why: seed-mean outer curves are nearly flat after epoch 25 (each fold moves 0.01-0.045
+              from epoch 25 to 400: down in 2014-15, 2020-21, 2022-23; up in 2016-17). Every epoch rule
+              lands at 0.110-0.117: LEO 0.110, novel 0.112, LOCO fixed epoch 0.111 (picks 25 in 4/5
+              folds), fixed epoch 25 0.117. The seed-mean-curve oracle is 0.130; the per-run audit max adds
+              ~0.012 of max-over-noise, so bar 2's reference was biased high. Rank-tracking a near-flat
+              curve (bar 3) mostly measures noise.
+              Side reads: ridge blend w = 0.5 is 0.1475 vs ridge 0.1261 and novel-selected 0.1117, beating
+              both in 4/5 folds -> TRIGGERED. Mask 0.2 vs control, seed 1 paired: novel-selected 0.1202 vs
+              0.1167; outer fold mean +0.013 at epoch 50 (up in 5/5 folds), but the curve still falls after
+              epoch 50-75; blend 0.1540 vs 0.1509. Exploratory only.
+Decision +    Per pre-registration (bar 1 not met): the novel selector is not adopted; it stays logged.
+  rationale:  The architecture phase compares recipes at a fixed epoch budget chosen leave-one-cohort-out,
+              ridge-anchored design first (blend side read). Selection is not the bottleneck: the best
+              possible epoch choice adds ~0.018 over any selector, the untuned blend adds +0.036. Open
+              confound: the outer peak (epoch 25-50) comes before the contrastive loss switches on
+              (CONTRASTIVE_WARMUP_EPOCHS=50), so the later decline may be the contrastive term rather than
+              memorization.
 
 ---
 
