@@ -292,7 +292,37 @@ metric happens to move (that is fitting noise), or reporting a single lucky seed
 >   rationale:  (mechanistic guess if null)
 > ```
 
-*(No entries yet — begin at Phase 0.)*
+### 2026-10-29 — Phase 0: novel-hybrid inner selector vs LEO on cohort CV00  [PRE-REGISTERED]
+Class:        correctness-fix (measurement)
+Hypothesis:   LEO picks checkpoints that memorize known hybrids. A second inner cell made of
+              held-out hybrids (whole parent1 groups) in held-out envs, carved from each fold's
+              training pool, tracks outer new-cross accuracy and picks better checkpoints.
+Built:        branch `cv00-cohort` (VAL_SCHEME=backtest, INNER_HOLDOUT_PARENT1_FRAC=0.15, inner
+              LEO 15% of envs). Both selectors are tracked on one trajectory, so the comparison
+              is paired; outer audit every 25 epochs (never a selector).
+Already seen: job 5784462 (seed 1, plain LEO): outer new-cross PCC fell while LEO rose in 4/5
+              folds. That motivated this entry and does not count toward it.
+Measured:     cohort CV00 v1 folds (data/results/cohort_cv00/v1), control recipe, seeds 1-3
+              (15 runs). Metric: macro env-PCC on outer new hybrids at each selector's checkpoint,
+              averaged over seeds, then uniformly over the 5 folds. 2024 is not scored.
+Success bar:  "Selection is functioning" requires all three:
+              1. novel-selected mean >= LEO-selected mean + 0.01, and novel >= LEO in >= 4/5
+                 folds (seed means);
+              2. mean gap from novel-selected to best audited outer checkpoint <= 0.02;
+              3. seed-mean Spearman(inner novel, outer) over audit points > 0 in >= 4/5 folds.
+Actions:      all met -> KEEP the novel selector as the backtest default and for picking the final
+              2024 model's epoch; start the architecture phase, judged on novel-selected CV00 plus
+              audit-curve shape. Bar 1 met, 2 or 3 not -> ITERATE (max 2 rounds), e.g. a
+              year-block inner holdout. Bar 1 not met -> an inner split alone cannot fix selection;
+              architecture work still proceeds, with recipes compared at fixed epoch budgets chosen
+              leave-one-cohort-out.
+Side reads:   - Marker-mask pilot (MARKER_MASK_PROB=0.2, seed 1, 5 folds) is exploratory: no
+                KEEP/CUT from one seed. Read whether the outer curve still falls after ~50
+                epochs, and its novel-selected score vs control seed 1.
+              - Ridge blend on the 15 control runs (within-env z-scores, w = 0.5, untuned): if it
+                beats both novel-selected transformer and ridge by >= 0.01 on the fold mean, the
+                ridge-anchored design goes first in the architecture phase.
+Outcome:      (pending)
 
 ---
 
