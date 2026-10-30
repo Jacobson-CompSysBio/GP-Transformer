@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.build_cohort_folds import build_fold, load_row_metadata, parse_cohorts
+from scripts.loco_fixed_epoch import common_epochs, load_audit_curves, loco_fixed_epoch, per_seed_scores
 from tests.test_gxe_plan import _write_synthetic_gxe_data
 from utils.backtest import load_backtest_fold_masks, validate_and_order_outer_predictions
 
@@ -87,6 +89,40 @@ class BacktestLoaderTests(unittest.TestCase):
         self.assertEqual(ordered["Pred"].tolist(), [1.0, 2.0, 3.0])
         with self.assertRaises(ValueError):
             validate_and_order_outer_predictions(gathered.iloc[:2], meta, np.array([10.0, 20.0, 30.0]))
+
+
+def _write_run(root: Path, name: str, fold_id: str, seed: int, outer: list[float]) -> None:
+    backtest = root / name / "backtest"
+    backtest.mkdir(parents=True)
+    (backtest / "backtest_result.json").write_text(
+        json.dumps({"fold_id": fold_id, "seed": seed, "run_name": name}))
+    pd.DataFrame({"epoch": [25 * i for i in range(len(outer))], "outer_env_pcc": outer}).to_csv(
+        backtest / "outer_audit.csv", index=False)
+
+
+class LocoFixedEpochTests(unittest.TestCase):
+    def test_each_fold_epoch_is_chosen_without_its_own_curve(self):
+        outer = pd.DataFrame({"A": [0.0, 0.1, 0.9], "B": [0.0, 0.5, 0.1], "C": [0.0, 0.4, 0.2]},
+                             index=pd.Index([0, 25, 50], name="epoch"))
+        loco = loco_fixed_epoch(outer)
+        # A peaks at 50 on its own curve, but B and C (which pick A's epoch) peak at 25
+        self.assertEqual(loco["loco_epoch"].to_dict(), {"A": 25, "B": 50, "C": 50})
+        self.assertEqual(loco["outer_env_pcc"].to_dict(), {"A": 0.1, "B": 0.1, "C": 0.2})
+
+    def test_loader_uses_epochs_every_run_reached_and_rejects_duplicate_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_run(root, "r_a_s1", "A", 1, [0.1, 0.3, 0.2])
+            _write_run(root, "r_b_s1", "B", 1, [0.2, 0.4])
+            curves = load_audit_curves(root, "r_*")
+            self.assertEqual(common_epochs(curves), [0, 25])
+            loco = loco_fixed_epoch(curves.pivot(index="epoch", columns="fold_id", values="outer_env_pcc")
+                                    .loc[common_epochs(curves)])
+            self.assertEqual(per_seed_scores(curves, loco).loc[1].to_dict(), {"A": 0.3, "B": 0.4})
+
+            _write_run(root, "r_a_s1_rerun", "A", 1, [0.1, 0.3, 0.2])
+            with self.assertRaises(ValueError):
+                load_audit_curves(root, "r_*")
 
 
 @unittest.skipIf(not HAS_DATASET_RUNTIME, "torch/transformers are required for dataset tests")

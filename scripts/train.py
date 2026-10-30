@@ -643,11 +643,15 @@ def main():
         run.define_metric("val_loss", step_metric="epoch")
         run.define_metric("train_loss_epoch/env_avg_pearson", step_metric="epoch")
         run.define_metric("val_loss/env_avg_pearson", step_metric="epoch")
+        run.define_metric("val_novel/env_avg_pearson", step_metric="epoch")
+        run.define_metric("outer_audit/env_pcc", step_metric="epoch")
 
         # loss tracking
+        selection_metric = ("val_novel/env_avg_pearson" if val_scheme == "backtest" and inner_selector == "novel"
+                            else "val_loss/env_avg_pearson")
         wandb.config.update({"loss": args.loss,
                              "loss_weights": args.loss_weights,
-                             "selection_metric": "val_loss/env_avg_pearson",
+                             "selection_metric": selection_metric,
                              "n_embd": args.emb_size,
                              "gxe_layers": args.gxe_layers,
                              "g_layers": args.g_layers,

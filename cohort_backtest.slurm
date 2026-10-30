@@ -2,7 +2,7 @@
 #SBATCH -A SYB114
 #SBATCH -J cohort-cv00
 #SBATCH -N 4
-#SBATCH -t 02:00:00
+#SBATCH -t 01:20:00
 #SBATCH -p batch
 #SBATCH --array=0-4
 #SBATCH -o logs/%x-%A_%a.out # Out Path
@@ -22,6 +22,8 @@
 # Run the control recipe (override any hyperparameter with --export=ALL,VAR=...):
 #   sbatch cohort_backtest.slurm
 #   sbatch --array=4 --export=ALL,SEED=2 cohort_backtest.slurm
+# Score a recipe at a fixed epoch chosen leave-one-cohort-out from the audit curves:
+#   python scripts/loco_fixed_epoch.py --run-glob '<recipe glob>' [--reference-glob '<control glob>']
 
 ### env, modules, and settings ###
 set -eo pipefail
@@ -41,7 +43,7 @@ FOLDS=(cohort_2014_2015 cohort_2016_2017 cohort_2018_2019 cohort_2020_2021 cohor
 export BACKTEST_FOLD_ID="${BACKTEST_FOLD_ID:-${FOLDS[${SLURM_ARRAY_TASK_ID:-4}]}}"
 export BACKTEST_ASSIGNMENTS_PATH="${BACKTEST_ASSIGNMENTS_PATH:-data/results/cohort_cv00/v1/assignments.csv.gz}"
 export OUTER_AUDIT_EVERY="${OUTER_AUDIT_EVERY:-25}"  # audit-only outer scores; never used for selection
-export MAX_TRAIN_MINUTES="${MAX_TRAIN_MINUTES:-105}"  # leaves time for outer scoring inside -t 02:00:00
+export MAX_TRAIN_MINUTES="${MAX_TRAIN_MINUTES:-65}"  # safeguard; 400 epochs take ~45 min. Leaves time for outer scoring inside -t 01:20:00
 # novel-hybrid inner cell: held-out parent1 groups (~15% of training rows) in the held-out LEO envs
 export INNER_HOLDOUT_PARENT1_FRAC="${INNER_HOLDOUT_PARENT1_FRAC:-0.15}"
 export INNER_SELECTOR="${INNER_SELECTOR:-novel}"
@@ -77,11 +79,13 @@ MBS=$(($GBS / $NGPUS))
 export BATCH_SIZE=$MBS
 echo "Training with global batch size $GBS on $NGPUS GPUs (microbatch size $MBS)"
 
-export NUM_EPOCHS="${NUM_EPOCHS:-3000}"
+# 400 epochs with EARLY_STOP=400 runs the whole audit curve and keeps the 400-epoch cosine horizon
+# (min(2*EARLY_STOP, NUM_EPOCHS)) of the Phase 0 control runs (3000 epochs, EARLY_STOP=200).
+export NUM_EPOCHS="${NUM_EPOCHS:-400}"
 export LR="${LR:-1e-4}"
 export WEIGHT_DECAY="${WEIGHT_DECAY:-1e-5}"
 export DROPOUT="${DROPOUT:-0.15}"
-export EARLY_STOP="${EARLY_STOP:-200}"
+export EARLY_STOP="${EARLY_STOP:-400}"
 
 export G_LAYERS="${G_LAYERS:-1}"
 export LD_LAYERS="${LD_LAYERS:-1}"
