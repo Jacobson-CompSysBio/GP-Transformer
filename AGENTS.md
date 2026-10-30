@@ -324,6 +324,8 @@ Side reads:   - Marker-mask pilot (MARKER_MASK_PROB=0.2, seed 1, 5 folds) is exp
                 ridge-anchored design goes first in the architecture phase.
 Outcome:      (2026-10-29, 14/15 control runs: cohort_2014_2015 seed 3 hung at startup on a bad node,
               RSMI mutex; rerun job 5794956. No bar can flip on that run.)
+              Final, 15/15 (adds rerun 5794956): novel-selected 0.1132 vs LEO-selected 0.1107, per-run
+              audit-best 0.1432 (gap 0.030), blend w = 0.5 0.1484. Verdicts unchanged.
               Bar 1 FAIL: novel-selected 0.1117 vs LEO-selected 0.1100 (+0.002; bar +0.01); novel >= LEO
               in 4/5 folds.
               Bar 2 FAIL: per-run audit-best 0.1421, gap 0.030 (bar <= 0.02).
