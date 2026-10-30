@@ -349,6 +349,30 @@ Decision +    Per pre-registration (bar 1 not met): the novel selector is not ad
               (CONTRASTIVE_WARMUP_EPOCHS=50), so the later decline may be the contrastive term rather than
               memorization.
 
+### 2026-10-30 — Diagnostic: env-contrastive loss off on cohort CV00  [PRE-REGISTERED]
+Class:        diagnostic (objective ablation)
+Hypothesis:   The env-contrastive term (on at epoch 50, full weight by 100) causes the outer decline
+              after the epoch 25-50 peak. Without it, outer new-cross PCC holds or rises through the run.
+Built:        no model change: CONTRASTIVE_MODE=none on cohort_backtest.slurm. 400 epochs with
+              EARLY_STOP=400 keep the control's 400-epoch cosine horizon. Scored with
+              scripts/loco_fixed_epoch.py.
+Measured:     cohort CV00 v1, seeds 1-3 (15 runs) vs the 15 Phase 0 control runs on the same epochs
+              (0-375, same LR schedule). The seed also sets the inner split, so seeds pair. 2024 is not
+              scored.
+Reference:    control LOCO fixed-epoch score 0.1117 (per seed 0.124 / 0.099 / 0.112); fold-mean outer
+              change from epoch 50 to 375 is -0.010 (down in 4/5 folds).
+Reads:        1. Decline: fold-mean outer change 50 -> 375 >= 0, and >= 0 in >= 4/5 folds -> the
+                 contrastive term drives the decline.
+              2. Level: LOCO score >= control + 0.005, with all 3 paired per-seed differences > 0 ->
+                 removing the term helps new-cross accuracy. (With 3 seeds, the per-seed rule stands in
+                 for the ±σ band.)
+              3. Descriptive: does inner novel still rise after epoch 25 while outer stays flat?
+Actions:      Read 2 met -> KEEP contrastive off as the CV00 control for the architecture phase.
+              Read 1 met, 2 not -> PARK: the decline is contrastive-driven but the fixed-epoch score does
+              not move; the control stays as is. Neither -> the contrastive term is not the issue; the
+              ridge-anchored work targets memorization and year-specific learning.
+Outcome:      (pending)
+
 ---
 
 ## 5. Code appendix (reference skeletons — adapt to live `config`/signatures)
