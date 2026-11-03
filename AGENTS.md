@@ -387,6 +387,38 @@ Decision +    Neither read met: the contrastive term is not the cause of the pos
   rationale:  decline. Control unchanged (dropping the term would be equivalent). The ridge-anchored work
               targets memorization and year-specific learning.
 
+### 2026-11-03 — Do known-tester single-year folds rank transformer vs ridge like 2024?  [PRE-REGISTERED]
+Class:        measurement (validation design)
+Why:          Two-year cohorts rank models opposite to 2024: ridge 0.126 > transformer 0.113 on the
+              cohorts, but transformer 0.423 >> ridge 0.04 on 2024 (novel-only 0.355 vs -0.08; earlier
+              probe, same ridge recipe). The cohorts mostly hide the tester (median train rows of the
+              new hybrid's tester: 608 / 8 / 4,276 / 487 / 0), while 2024 is new parent1 x well-known
+              tester (median 8,937; PHP02 54%, LH287 39%). The ridge-anchored plan is withdrawn until a
+              validation scheme agrees with 2024 on this comparison.
+Hypothesis:   Single-year folds restricted to new hybrids whose tester has >= 1,000 train rows
+              reproduce 2024's ranking (transformer >> ridge).
+Built:        build_cohort_folds.py --cohorts 2014-2014,2015-2015,2016-2016,2019-2019
+              --min-tester-train-rows 1000 -> data/results/known_tester_cv00/v1 (year_2014: 11 envs,
+              year_2015: 22, year_2016: 10, year_2019: 24; 7,506 held-out rows). Later years have almost
+              no new hybrids (hybrids are grown two years running). Ridge: cohort_ridge_baseline.py.
+              Transformer: control recipe, 400 epochs, seeds 1-3 (12 runs).
+Known gap:    parent1 is seen in training for 25-77% of these held-out rows vs 19% in 2024, so these
+              folds are easier on the parent1 side.
+Measured:     macro env-PCC on held-out new hybrids, seed means, uniform over the 4 folds.
+              Primary: transformer at its LEO-selected checkpoint (how the 0.423 baseline was selected).
+              Also reported: novel-selected, and LOCO fixed epoch (leave-one-fold-out over 4 folds).
+              Descriptive: the same comparison on rows whose parent1 is unseen in training.
+              2024 is not scored.
+Bar:          "Ranks like 2024" = transformer (LEO-selected) fold mean >= ridge + 0.05 AND transformer >
+              ridge in >= 3/4 folds. (2024's gap is +0.38; this asks for a fraction of it.)
+Actions:      Met -> first validation that agrees with 2024 on a known comparison. Next: check rank
+              agreement on past configs with known 2024 scores (AGENTS Phase 0 bar) before using these
+              folds for model decisions. Not met (including a gap in (0, 0.05) or 2/4 folds) -> no
+              2024-like validation exists in this data: switch to the selection-free path (Phase 5:
+              robust defaults + ensemble over configs), the external dataset for generalization claims,
+              and a paper framed around the validation-test mismatch.
+Outcome:      (pending)
+
 ---
 
 ## 5. Code appendix (reference skeletons — adapt to live `config`/signatures)
