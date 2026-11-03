@@ -371,7 +371,21 @@ Actions:      Read 2 met -> KEEP contrastive off as the CV00 control for the arc
               Read 1 met, 2 not -> PARK: the decline is contrastive-driven but the fixed-epoch score does
               not move; the control stays as is. Neither -> the contrastive term is not the issue; the
               ridge-anchored work targets memorization and year-specific learning.
-Outcome:      (pending)
+Outcome:      (2026-11-03, 14/15 runs: cohort_2016_2017 seed 3 died at epoch 106 on an NCCL broadcast
+              timeout, rank 0 stalled; rerun job 5842367. Paired on the 14 shared (fold, seed) runs.)
+              Read 1 FAIL: outer change 50 -> 375 is -0.012 (>= 0 in 1/5 folds); control on the same runs
+              -0.012.
+              Read 2 FAIL: LOCO 0.1099 vs control 0.1101 (-0.0002; per seed -0.0001 / +0.0000 / -0.0005).
+              Read 3: novel still rises 0.206 -> 0.242 from epoch 25 to 175 while outer goes 0.116 ->
+              0.113 -> 0.104 by 375, as in the control.
+              Also: the trajectories match the control to GPU nondeterminism before epoch 50 (max per-run
+              |d outer| 0.0004 at epoch 25), and the fold-mean outer curves never differ by more than
+              0.001 after the term switches on. At weight 0.1 the env-contrastive term is effectively
+              inert. Because the two recipes are near-identical, this pair cannot test whether val_novel
+              ranks recipes.
+Decision +    Neither read met: the contrastive term is not the cause of the post-epoch-25 plateau or
+  rationale:  decline. Control unchanged (dropping the term would be equivalent). The ridge-anchored work
+              targets memorization and year-specific learning.
 
 ---
 
