@@ -13,7 +13,9 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.build_cohort_folds import build_fold, load_row_metadata, parse_cohorts
-from scripts.loco_fixed_epoch import common_epochs, load_audit_curves, loco_fixed_epoch, per_seed_scores
+from scripts.loco_fixed_epoch import (
+    common_epochs, load_audit_curves, loco_fixed_epoch, per_seed_scores, restrict_to_shared_runs,
+)
 from tests.test_gxe_plan import _write_synthetic_gxe_data
 from utils.backtest import load_backtest_fold_masks, validate_and_order_outer_predictions
 
@@ -123,6 +125,14 @@ class LocoFixedEpochTests(unittest.TestCase):
             _write_run(root, "r_a_s1_rerun", "A", 1, [0.1, 0.3, 0.2])
             with self.assertRaises(ValueError):
                 load_audit_curves(root, "r_*")
+
+    def test_paired_comparison_keeps_only_runs_both_recipes_have(self):
+        a = pd.DataFrame({"fold_id": ["A", "A", "B"], "seed": [1, 2, 1], "epoch": [0, 0, 0]})
+        b = pd.DataFrame({"fold_id": ["A", "B", "B"], "seed": [1, 1, 2], "epoch": [0, 0, 0]})
+        a_kept, b_kept, dropped = restrict_to_shared_runs(a, b)
+        self.assertEqual(set(zip(a_kept["fold_id"], a_kept["seed"])), {("A", 1), ("B", 1)})
+        self.assertEqual(set(zip(b_kept["fold_id"], b_kept["seed"])), {("A", 1), ("B", 1)})
+        self.assertEqual(dropped, [("A", 2), ("B", 2)])
 
 
 @unittest.skipIf(not HAS_DATASET_RUNTIME, "torch/transformers are required for dataset tests")

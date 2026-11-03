@@ -9,7 +9,8 @@ cohort's own curve picks its epoch, so the score is not an oracle. Ties go to th
 earlier epoch.
 
 Only epochs that every run of a recipe reached are candidates. With --reference-glob,
-both recipes are restricted to their shared epochs and compared per seed.
+both recipes are restricted to the (fold, seed) runs and epochs they share, and
+compared per seed.
 """
 
 from __future__ import annotations
@@ -44,6 +45,15 @@ def load_audit_curves(checkpoints_root: str | Path, run_glob: str) -> pd.DataFra
         raise ValueError("glob matches more than one run per (fold, seed); narrow it:\n"
                          + duplicated[["fold_id", "seed", "run_name"]].to_string(index=False))
     return curves
+
+
+def restrict_to_shared_runs(a: pd.DataFrame, b: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list]:
+    """Keep only (fold, seed) runs present in both recipes, so the comparison stays paired."""
+    keys = lambda df: set(zip(df["fold_id"], df["seed"]))
+    shared = keys(a) & keys(b)
+    dropped = sorted((keys(a) | keys(b)) - shared)
+    keep = lambda df: df[[k in shared for k in zip(df["fold_id"], df["seed"])]]
+    return keep(a), keep(b), dropped
 
 
 def common_epochs(curves: pd.DataFrame) -> list[int]:
@@ -101,13 +111,17 @@ def main(argv: list[str] | None = None) -> int:
 
     pd.set_option("display.width", 200)
     curves = load_audit_curves(args.checkpoints_root, args.run_glob)
-    epochs = [e for e in common_epochs(curves) if args.max_epoch is None or e <= args.max_epoch]
     reference = None
     if args.reference_glob:
         reference = load_audit_curves(args.checkpoints_root, args.reference_glob)
+        curves, reference, dropped = restrict_to_shared_runs(curves, reference)
+        if dropped:
+            print(f"[WARN] paired comparison drops (fold, seed) runs missing from one recipe: {dropped}")
+        if curves.empty:
+            raise ValueError("recipe and reference share no (fold, seed) runs")
+    epochs = [e for e in common_epochs(curves) if args.max_epoch is None or e <= args.max_epoch]
+    if reference is not None:
         epochs = sorted(set(epochs) & set(common_epochs(reference)))
-        if set(reference["fold_id"]) != set(curves["fold_id"]):
-            raise ValueError("recipe and reference cover different folds")
     result = summarize(curves, epochs, "recipe")
     if args.output:
         result["loco"].to_csv(args.output)
