@@ -10,6 +10,12 @@ For each held-out cohort (e.g. 2018-2019):
                They are in neither role, so held-out environments never leak
                into training.
 
+--min-tester-train-rows N keeps only validation hybrids whose tester (parent2) has
+at least N train rows, so the held-out cross is a new parent1 x a known tester, as
+in the 2024 test. Two-year cohorts usually hide the tester (testers run ~2 years);
+single-year folds (e.g. --cohorts 2019-2019) keep it known. Single-year folds are
+named year_YYYY.
+
 Parental relatives stay available: only the exact cross must be unseen. Inner
 LEO for checkpoint selection is drawn later, inside train.py, from the train role.
 
@@ -62,12 +68,15 @@ def load_row_metadata(x_train: Path) -> pd.DataFrame:
     return meta
 
 
-def build_fold(meta: pd.DataFrame, cohort: tuple[int, ...], min_hybrids_per_env: int):
-    fold_id = f"cohort_{cohort[0]}_{cohort[-1]}"
+def build_fold(meta: pd.DataFrame, cohort: tuple[int, ...], min_hybrids_per_env: int,
+               min_tester_train_rows: int = 0):
+    fold_id = f"year_{cohort[0]}" if len(cohort) == 1 else f"cohort_{cohort[0]}_{cohort[-1]}"
     historical = meta["Year"] < 2024
     in_cohort = meta["Year"].isin(cohort)
     train = meta[historical & ~in_cohort]
-    candidates = meta[in_cohort & ~meta["Hybrid"].isin(set(train["Hybrid"]))]
+    new_hybrids = meta[in_cohort & ~meta["Hybrid"].isin(set(train["Hybrid"]))]
+    tester_train_rows = new_hybrids["parent2"].map(train["parent2"].value_counts()).fillna(0)
+    candidates = new_hybrids[tester_train_rows >= min_tester_train_rows]
     hybrids_per_env = candidates.groupby("Env")["Hybrid"].nunique()
     eligible_envs = set(hybrids_per_env[hybrids_per_env >= min_hybrids_per_env].index)
     validation = candidates[candidates["Env"].isin(eligible_envs)]
@@ -88,12 +97,17 @@ def build_fold(meta: pd.DataFrame, cohort: tuple[int, ...], min_hybrids_per_env:
         "n_validation_hybrids": validation["Hybrid"].nunique(),
         "n_excluded_cohort_rows": int(in_cohort.sum()) - len(validation),
         "n_envs_dropped_below_min_hybrids": len(hybrids_per_env) - len(eligible_envs),
+        "n_new_hybrid_rows_dropped_for_tester": len(new_hybrids) - len(candidates),
+        "validation_median_tester_train_rows": float(
+            validation["parent2"].map(train["parent2"].value_counts()).fillna(0).median()
+        ) if len(validation) else 0.0,
         "validation_parent1_seen_frac": float(validation["parent1"].isin(seen_parents).mean()),
         "validation_parent2_seen_frac": float(validation["parent2"].isin(seen_parents).mean()),
         "validation_tester_row_frac": json.dumps(
             validation["parent2"].value_counts(normalize=True).head(5).round(3).to_dict()
         ),
         "min_hybrids_per_env": min_hybrids_per_env,
+        "min_tester_train_rows": min_tester_train_rows,
     }
     return assignments, summary
 
@@ -106,6 +120,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Comma-separated, non-overlapping year blocks (default: %(default)s).")
     parser.add_argument("--min-hybrids-per-env", type=int, default=20,
                         help="Drop validation envs with fewer distinct unseen hybrids (default: %(default)s).")
+    parser.add_argument("--min-tester-train-rows", type=int, default=0,
+                        help="Keep only validation hybrids whose tester has this many train rows (default: off).")
     parser.add_argument("--output-dir", required=True)
     args = parser.parse_args(argv)
 
@@ -116,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
     meta = load_row_metadata(x_train)
     parts, summaries = [], []
     for cohort in parse_cohorts(args.cohorts):
-        assignments, summary = build_fold(meta, cohort, args.min_hybrids_per_env)
+        assignments, summary = build_fold(meta, cohort, args.min_hybrids_per_env, args.min_tester_train_rows)
         parts.append(assignments)
         summaries.append(summary)
         print(f"{summary['fold_id']}: train {summary['n_train_rows']:,} rows | validation "
@@ -141,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
         "x_train_id_env_sha256": identity,
         "cohorts": args.cohorts,
         "min_hybrids_per_env": args.min_hybrids_per_env,
+        "min_tester_train_rows": args.min_tester_train_rows,
         "folds": [s["fold_id"] for s in summaries],
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

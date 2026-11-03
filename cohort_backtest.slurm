@@ -39,7 +39,9 @@ source /lustre/orion/syb111/proj-shared/Environments/source_miniconda_frontier.s
 source activate /lustre/orion/syb111/world-shared/environments/pytorch-rocm/
 
 ### backtest fold ###
-FOLDS=(cohort_2014_2015 cohort_2016_2017 cohort_2018_2019 cohort_2020_2021 cohort_2022_2023)
+# BACKTEST_FOLDS overrides the fold list (colon-separated; match --array to its length), e.g.
+#   sbatch --array=0-3 --export=ALL,BACKTEST_ASSIGNMENTS_PATH=data/results/known_tester_cv00/v1/assignments.csv.gz,BACKTEST_FOLDS=year_2014:year_2015:year_2016:year_2019 cohort_backtest.slurm
+IFS=: read -ra FOLDS <<< "${BACKTEST_FOLDS:-cohort_2014_2015:cohort_2016_2017:cohort_2018_2019:cohort_2020_2021:cohort_2022_2023}"
 export BACKTEST_FOLD_ID="${BACKTEST_FOLD_ID:-${FOLDS[${SLURM_ARRAY_TASK_ID:-4}]}}"
 export BACKTEST_ASSIGNMENTS_PATH="${BACKTEST_ASSIGNMENTS_PATH:-data/results/cohort_cv00/v1/assignments.csv.gz}"
 export OUTER_AUDIT_EVERY="${OUTER_AUDIT_EVERY:-25}"  # audit-only outer scores; never used for selection

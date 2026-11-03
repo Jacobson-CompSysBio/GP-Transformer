@@ -60,6 +60,23 @@ class CohortFoldBuilderTests(unittest.TestCase):
             self.assertEqual(summary["n_excluded_cohort_rows"], int((meta["Env"] == "LOC4_2022").sum()))
             self.assertEqual(summary["validation_parent1_seen_frac"], 0.0)
 
+    def test_known_tester_filter_keeps_new_parent1_by_known_tester_only(self):
+        meta = pd.DataFrame({
+            "id": [f"r{i}" for i in range(6)],
+            "Env": ["E1_2020", "E1_2020", "E2_2021", "E3_2022", "E3_2022", "E3_2022"],
+            "Year": [2020, 2020, 2021, 2022, 2022, 2022],
+            "Hybrid": ["A1/T1", "A2/T1", "A3/T2", "B1/T1", "B2/NEW", "A1/T1"],
+        })
+        meta["parent1"], meta["parent2"] = meta["Hybrid"].str.split("/").str[0], meta["Hybrid"].str.split("/").str[1]
+        meta["row_index"] = range(len(meta))
+        assignments, summary = build_fold(meta, (2022,), min_hybrids_per_env=1, min_tester_train_rows=2)
+        val = assignments.loc[assignments["role"] == "validation", "row_index"]
+        self.assertEqual(summary["fold_id"], "year_2022")
+        self.assertEqual(meta.loc[val, "Hybrid"].tolist(), ["B1/T1"])  # T2 has 1 train row, NEW none
+        self.assertEqual(summary["n_new_hybrid_rows_dropped_for_tester"], 1)
+        unfiltered, _ = build_fold(meta, (2022,), min_hybrids_per_env=1)
+        self.assertEqual(int((unfiltered["role"] == "validation").sum()), 2)
+
     def test_min_hybrids_per_env_drops_thin_envs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
