@@ -441,6 +441,32 @@ Decision +    Per pre-registration: not met. No 2024-like validation found in th
               and a paper framed around the mismatch. Open question: what makes 2024 score 0.28 after one
               epoch.
 
+### 2026-11-04 — Diagnostic: what makes 2024 easy?  [EXPLORATORY; uses 2024 yields, no model selected]
+Class:        diagnostic (test-set structure). Found by looking at 2024, so post hoc throughout.
+Built:        scripts/analyze_test_structure.py -> data/results/test_structure/ (test_structure.csv,
+              per_year.csv). Heterozygosity (het) = genome-wide share of heterozygous markers.
+Correction:   Additive ridge on 2024 is 0.205 on all rows and 0.056 on new hybrids with current code, not
+              the 0.04 / -0.08 of an earlier probe whose code is gone. The entries above that cite 0.04
+              are wrong on that number. On new hybrids, the like-for-like comparison with the folds, the
+              transformer still leads (0.285-0.350 vs 0.056), so the known-tester bar result stands.
+              Non-additive classical models are not behind on 2024: iRF 0.346, collaborator GBLUP 0.330.
+Findings:     1. Rows the folds exclude: known/check hybrids (12% of 2024 rows) add +0.07 to the
+                 transformer (0.350 -> 0.420) and +0.15 to ridge.
+              2. Heterozygosity: het alone, nothing fitted, scores 0.243 on 2024 new hybrids vs a mean of
+                 0.10 on the folds (-0.04 to 0.20). Its sign is positive in every training set. Within-env
+                 het SD is 0.034 in 2024 vs 0.018-0.023 in 2016-2023. Transformer predictions correlate
+                 +0.70 with het on 2024 new hybrids. Across the 10 held-out sets the transformer's score
+                 tracks pcc_het (Spearman 0.72) and ridge's does not (-0.08), which is a plausible reason
+                 the transformer-vs-ridge ranking flips between sets (folds overlap; descriptive only).
+              3. Unexplained: beyond het, the transformer's partial correlation with yield is 0.16-0.25 on
+                 2024 new hybrids vs a mean of 0.07 on the folds. Hybrid ranking repeatability is not the
+                 reason: pairwise env r on 2024 new hybrids is 0.226, within the folds' 0.099-0.284.
+              4. New reference: ridge + het (untuned within-env z-score sum, no training) scores 0.324 on
+                 all 2024 rows (0.243 on new hybrids) and beats the transformer on 8/9 folds (fold means
+                 0.161 vs 0.111 on cohorts, 0.173 vs 0.086 on known-tester years).
+              Whether het acts as heterosis or as a proxy for relatedness to the tester is untested.
+Decision:     None pre-committed. Use ridge + het as the reference a model must beat on the folds.
+
 ---
 
 ## 5. Code appendix (reference skeletons — adapt to live `config`/signatures)
