@@ -373,6 +373,8 @@ Actions:      Read 2 met -> KEEP contrastive off as the CV00 control for the arc
               ridge-anchored work targets memorization and year-specific learning.
 Outcome:      (2026-11-03, 14/15 runs: cohort_2016_2017 seed 3 died at epoch 106 on an NCCL broadcast
               timeout, rank 0 stalled; rerun job 5842367. Paired on the 14 shared (fold, seed) runs.)
+              Final, 15/15 (adds rerun 5842367): LOCO 0.1116 vs control 0.1117 (-0.0002; per seed -0.0001 /
+              +0.0000 / -0.0004). Verdicts unchanged.
               Read 1 FAIL: outer change 50 -> 375 is -0.012 (>= 0 in 1/5 folds); control on the same runs
               -0.012.
               Read 2 FAIL: LOCO 0.1099 vs control 0.1101 (-0.0002; per seed -0.0001 / +0.0000 / -0.0005).
@@ -417,7 +419,27 @@ Actions:      Met -> first validation that agrees with 2024 on a known compariso
               2024-like validation exists in this data: switch to the selection-free path (Phase 5:
               robust defaults + ensemble over configs), the external dataset for generalization claims,
               and a paper framed around the validation-test mismatch.
-Outcome:      (pending)
+Outcome:      (2026-11-04, 12/12 runs.) Bar FAIL: transformer LEO-selected 0.0857 vs ridge 0.1401 (-0.054;
+              bar +0.05); transformer > ridge in 1/4 folds (2014 0.066 vs 0.083; 2015 0.130 vs 0.165;
+              2016 -0.006 vs 0.205; 2019 0.153 vs 0.107). Also novel-selected 0.0897, LOCO fixed epoch
+              0.0700. Without the thin 2016 fold (10 envs) it is a tie, 0.116 vs 0.118 (post hoc), not
+              2024's dominance.
+              Descriptive, unseen-parent1 rows: LEO-selected 0.123, novel-selected 0.134, ridge 0.157;
+              transformer ahead only in 2019 (0.281 vs 0.223).
+              Curves match the cohorts: outer peaks at epoch 25 (0.099), then 0.085 while LEO keeps
+              rising.
+              Already known, not new scoring: the past selector audit (jobs 4950736-38, older affcal
+              recipe trained around LYGO holdouts) has 2024 at 0.28-0.29 after one epoch and 0.29-0.35
+              later. On the folds, one epoch gives 0.04-0.06 and training reaches 0.10-0.12. So most of
+              the gap to 2024 exists before the model has trained: something about 2024 is easy in a way
+              these folds are not. Those runs also sit well below the 0.423 baseline of record, a single
+              run on a branch that predates the column-shift bug (same v2 data). Current code has not
+              been scored on 2024.
+Decision +    Per pre-registration: not met. No 2024-like validation found in this data. Do not use
+  rationale:  two-year cohorts or known-tester years to choose models for 2024. Ridge-anchored plan stays
+              withdrawn. Move to the selection-free path, the external dataset for generalization claims,
+              and a paper framed around the mismatch. Open question: what makes 2024 score 0.28 after one
+              epoch.
 
 ---
 
