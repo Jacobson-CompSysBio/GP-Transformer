@@ -287,7 +287,7 @@ def selector_rank_tracking(rows: list[dict]) -> Dict[str, float]:
 # ----------------------------------------------------------------------------
 # Fold/seed harness. Folds = which year you hold out; seeds = model init. A
 # single LYGO year is one noisy estimate; averaging over a few recent years and
-# >=3 seeds gives the mean +/- std band the decision protocol (AGENTS.md §1)
+# >=3 seeds gives the mean +/- std band the decision protocol (docs/DEVELOPMENT_PLAN.md §1)
 # requires. Plug your training entrypoint into `train_and_eval`.
 # ----------------------------------------------------------------------------
 def run_lygo_folds(

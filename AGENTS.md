@@ -1,649 +1,308 @@
-# AGENTS.md — GP-Transformer development plan (code repo)
+# AGENTS.md — GP-Transformer: finishing the Chapter 3 paper
 
-> **Scope.** This is the development plan of record for the **code** repo
-> (`research/phenotyping/gp-transformer`). It is *not* the paper-repo reconciliation
-> file (`latex/gxe-transformer-paper/AGENTS.md`), which governs the thesis chapter.
-> This file supersedes the earlier scale-fix / attention-pool / uncertainty-weighting
-> phased plan: the scale problem is now handled by the affine-calibration head, and
-> mean-pooling has already been replaced by CLS pooling. The remaining objective is
-> the headline metric.
->
-> **Goal.** Surpass the competition-winning **0.45** macro env-PCC on the G2F 2024
-> test set (currently 6th), and tighten absolute-scale RMSE as a secondary metric.
-> **Baseline of record:** env-avg PCC **0.42321**, env-MSE **55.42457**, run
-> `…_j4227430` on `origin/affine-shift`.
->
-> **Canonical best config (do not lose this).** FullTransformer, unified sequence
-> `CLS + 2024 markers + 702 env = 2727` tokens; 1 transformer block, 4 heads, 256d;
-> MoE 8 experts / top-2 + shared, aux 0.01; env-contrastive `mode=e`, w 0.1, τ 0.5;
-> affine calibration (`calibration_mode=env_affine`); `envpcc` loss; LEO val 15%;
-> env-stratified batching `MIN_SAMPLES_PER_ENV=32`; GBS 8192 / microbatch 256 over
-> 4×8 GPUs; AdamW lr 1e-4→1e-5 cosine (warmup ~5 ep, horizon ~400 ep), wd 1e-5,
-> dropout 0.15, seed 1.
+This repo is dissertation Chapter 3: MERGE, a transformer over unified marker +
+environment tokens for G2F maize yield (G×E) prediction. The work now is to make
+the paper publishable, following the comprehensive-exam feedback in
+`shared_memory/Pete_comps_feedback.pdf` (2026-08-30). This file lists every code
+change still needed and the rules for doing them.
+
+- **History, operating principles, and the append-only Decision Log** live in
+  [`docs/DEVELOPMENT_PLAN.md`](docs/DEVELOPMENT_PLAN.md). Pre-register every
+  experiment there (§1.1 and §4) before running it. Its old goal ("beat 0.45 on
+  2024") is retired.
+- **Branch.** Paper work happens on `cv00-cohort` (worktree
+  `projects/phenotyping/GP-Transformer-cv00`; `data` and `.env` are symlinks into
+  the main checkout). It carries the column-shift fix. Commits are local only until
+  the user says otherwise.
+- **Thesis text** lives in a separate paper repo (`latex/gxe-transformer-paper`),
+  which is not on Frontier.
 
 ---
 
-## 0. Ground truth the plan must respect
+## 1. What the committee asked for (Chapter 3)
 
-Two diagnostics from this repo condition everything below. Re-read
-`scripts/analyze_holdout_strategies.py`, `scripts/analyze_val_failure.py`, and
-`scripts/fit_decomposition.py` before proposing changes.
+| # | Ask | Code items (§5) |
+|---|---|---|
+| C1 | Drop "third place": call it *competitive retrospective performance*, never an official submission | 16 |
+| C2 | Disclose every use of 2024 labels: training, validation, checkpoint selection, model comparison, reporting | 6 (done), 14, §6 |
+| C3 | Multiple seeds and bootstrap intervals across environments | 1 (done), 5 |
+| C4 | Baselines: no-env, shuffled-env, tester-only, GBLUP / mixed model on the same split, constant / env-mean for MSE | 2, 3 (done), 4, 10 |
+| C5 | Architecture claims: matched multi-seed ablations, or call the comparisons descriptive | 7 |
+| C6 | An untouched or prospective evaluation | 13 |
 
-1. **The test is a novel-cross + novel-year problem.** 2024 is ~90% novel hybrids
-   (novel parent1 × *known* tester, mostly PHP02 / LH287) in 100% novel environments.
-   Clearing 0.45 requires (a) parental **combining ability** that transfers to unseen
-   crosses and (b) weather generalization to a new year — not raw capacity. The fact
-   that the best model is **one block deep** is the strongest evidence that we are
-   input/objective-bound, not parameter-bound.
-
-2. **No current validation scheme tracks 2024.** LEO measures spatial interpolation
-   with *known* hybrids; a 2023 holdout measures temporal extrapolation with *known*
-   hybrids. Neither measures novel-hybrid × novel-year. **Until this is fixed, a flat
-   result is unmeasurable, not negative.** This is why Phase 0 gates the plan.
+**Open decision (the user's, not an agent's):** the paper's central claim.
+(a) "MERGE is competitive on 2024, with characterized limits", or (b) "G2F
+validation splits do not predict the test year; here is why and what it does to
+model selection" (the 2026-11-04 pre-registered fallback). Items 4, 5, 7 and 8 are
+needed under either framing. Do not write framing-dependent code (item 14's text,
+the ensemble in 12) until the user decides.
 
 ---
 
-## 1. Operating principles — *what we do when a change doesn't work*
+## 2. Rules for paper work
 
-The honest answer to "should changes that don't work just be dropped?" is **no, not
-by default.** The right action depends on *why* it failed and *what kind of change*
-it was. Dropping everything that doesn't immediately move 0.42→0.45 would discard
-correctness fixes, throw away informative null results, and overfit the roadmap to a
-metric we currently can't even measure reliably.
+1. **Freeze the recipe.** No hyperparameter, architecture, or epoch choice may be
+   made by looking at 2024 scores. The frozen recipe is chosen once (item 5) and
+   every 2024 number after that uses it.
+2. **One scorer.** Every 2024 number in the paper comes from
+   `scripts/score_predictions.py` (`utils/scoring.py`). Report n_seeds, the interval,
+   and n_envs_defined. Undefined environments score r = 0 (`--undefined zero`), so
+   every model averages over the same 22 environments.
+3. **Always compare to the references.** At minimum ridge + het, het-only,
+   tester-only, ridge, and collaborator GBLUP/iRF for PCC; site mean and oracle env
+   mean for MSE (`data/results/reference_baselines/v1`). Heterozygosity alone scores
+   0.243 on 2024 new hybrids, and the transformer's predictions correlate +0.70 with
+   it, so a G×E claim needs to beat ridge + het, not ridge.
+4. **Seeds.** At least 3 seeds for any paper number, 5 for headline numbers.
+   `SEED` also picks the LEO validation environments (`leo_seed=args.seed` in
+   `scripts/train.py`), so seeds differ in their training rows as well as their
+   initialization. Say so in the methods.
+5. **2024 labels are for reporting only.** Training never opens `y_test.csv`; each
+   run's `data_use.json` records that, and records every evaluation (item 6).
+6. **Rank-only predictions.** Transformer runs without affine calibration predict on
+   a scaled axis (mean ~1.2–1.5 vs yield 10.8). Score them with `--rank-only` and
+   never report their MSE.
+7. **Ridge convention.** Center markers on the training hybrids
+   (`reference_baselines.py --center train`). Centering on all hybrids is also
+   label-free, but it moves 2024 ridge from 0.205 to 0.052. State the convention
+   wherever ridge appears.
+8. **Frontier.** Tests need `module load PrgEnv-gnu/8.6.0 rocm/6.3.1` first (torch
+   imports amdsmi), then
+   `/lustre/orion/syb111/world-shared/environments/pytorch-rocm/bin/python -m pytest -q tests/`.
+   Two failures are known and pre-date this plan:
+   `test_decomposition_loader_never_cartesian_expands_replicates` and
+   `test_proxy_same_tester_can_be_disjoint_from_leo_envs`. One failed task kills the
+   whole srun step (KillOnBadExit), so nothing on the training path may raise on a
+   bookkeeping error; use `utils.provenance.record_or_warn`. Single-node debug runs
+   need GBS=2048 to avoid OOM.
 
-### 1.1 Pre-register every experiment
+---
 
-Before running, write three things into the **Decision Log** (§4):
+## 3. Where the numbers stand (2026-11-11)
 
-- **Metric & estimator** — which number, measured on which split, averaged over how
-  many seeds/folds (never a single seed; see §1.4).
-- **Success bar** — the delta that counts as a win, stated *before* seeing results.
-  Default bar: **+0.005 env-PCC over baseline, exceeding the seed-ensemble's ±1σ
-  band.** A change inside the noise band is not a win, no matter how principled.
-- **Pre-committed action for each outcome** — what KEEP / ITERATE / PARK / CUT means
-  for *this* change (definitions below). This prevents post-hoc rationalization
-  against a noisy validation signal.
+From `data/results/paper_eval/2024_existing_v1` (2024: 9,486 rows, 22 envs, 8,314
+rows of new hybrids). **Every transformer number is a single seed**, so the
+intervals cover environment sampling only.
 
-### 1.2 Classify the change — different classes have different bars
-
-| Class | Examples in this plan | Bar to keep | Default if it fails the bar |
+| 2024 macro env-PCC [95% CI] | all rows | new hybrids | known/check |
 |---|---|---|---|
-| **Correctness fix** | cross-GPU env-PCC stats; per-feature tokenizer (identity currently lives only in positional code) | *Principled correctness alone.* Keep even if headline is flat. | **KEEP** — do not revert to a known-worse implementation because a noisy metric didn't reward it. Log as variance-reduction. |
-| **Additive-information feature** | temporal weather / envirotyping; parent embeddings; dual additive+dominance channel | Clears the success bar | **PARK behind a flag** + document the null. Do not delete. May only pay off once a later phase can use it (e.g. weather needs depth to exploit). |
-| **Architecture-family swap** | Perceiver latent bottleneck; Mamba tracks; factorized cross-attention G×E | Clears the bar *and* the gain justifies added complexity/compute/maintenance | **CUT.** Complexity must earn its keep; unrewarded architecture is debt. |
-| **Pretraining scheme** | marker MLM; cross-modal CLIP | Improves the *fine-tuned* metric, not just the pretext loss | **PARK** the recipe, keep the checkpoint if cheap to retain; revisit if the encoder is reused. |
+| Transformer j4968492 (LEO-selected) | 0.423 [0.389, 0.456] | 0.355 | 0.612 |
+| Transformer Feb, 2048 batch | 0.420 [0.383, 0.455] | 0.350 | 0.612 |
+| Transformer full refit j5771023 | 0.402 [0.370, 0.434] | 0.331 | 0.582 |
+| Collaborator ensemble / iRF / GBLUP | 0.383 / 0.346 / 0.330 | 0.299 / 0.271 / 0.241 | 0.635 / 0.615 / 0.599 |
+| Kernel K_G+K_E / Gaussian RN / linear RN | 0.272 / 0.252 / 0.231 | 0.138 / 0.161 / 0.124 | 0.603 / 0.524 / 0.548 |
+| ridge + het (rank-only) | 0.324 [0.287, 0.359] | 0.260 | 0.474 |
+| ridge / het-only / tester-only | 0.205 / 0.201 / 0.194 | 0.056 / 0.243 / −0.101 | 0.471 / 0.139 / 0.532 |
 
-### 1.3 The four decisions
+- Paired with ridge + het (env bootstrap): transformer +0.099 [0.071, 0.132] on all
+  rows, +0.096 on new hybrids. Collaborator GBLUP +0.006 on all rows, −0.018 on new
+  hybrids. On known/check hybrids the transformer (0.612) is level with collaborator
+  GBLUP/iRF (0.599/0.615) and the K_G+K_E kernel (0.603): its 2024 lead is on new
+  hybrids.
+- **On the CV folds the ranking reverses:** ridge + het beat the transformer on 8
+  of 9 folds (Decision Log 2026-11-04: cohort fold mean 0.161 vs 0.111, known-tester
+  0.173 vs 0.086, all-hybrid ridge centering; with training-hybrid centering the
+  cohort ridge + het mean is 0.154). No validation scheme found so far tracks 2024
+  (Decision Log 2026-11-03/04).
+- **MSE references** (2024 env-MSE): grand mean 10.88, site mean 8.92, oracle env
+  mean 3.38. Collaborator GBLUP/iRF 8.8 sit barely below the site mean; kernel
+  linear_main is 64.1; the old baseline of record (j4227430) had 55.4, about 6x the
+  site mean. Any MSE claim must be stated against the site mean.
+- Official competition winner: 0.45 macro env-PCC.
 
-- **KEEP** — meets its bar (or is a correctness fix). Merge behind a documented flag;
-  set as a default only after it survives a re-run on a second seed set.
-- **ITERATE** — partial signal, or a plausible implementation bug, or the success bar
-  was nearly met. Allowed **at most two** iteration rounds before it must resolve to
-  KEEP / PARK / CUT. This cap exists to stop infinite tuning against noise.
-- **PARK** — properly measured, genuine null/regression, but the idea may interact
-  with later phases. Keep the code behind a flag, write the null result in §4, move
-  on. Parked items are re-evaluated once at the end of the phase that could unlock
-  them.
-- **CUT** — measured null/regression with no plausible future interaction, *or* a
-  positive that isn't worth its complexity. Remove from the trunk; the Decision Log
-  entry is the record.
+### Known problems with existing results
 
-### 1.4 Separate signal from noise *before* deciding
-
-Because the validation signal is weak (§0.2), no decision is made on a single run.
-
-- **Always seed-ensemble** (≥3 seeds) and report mean ± σ. The success bar is defined
-  relative to this band.
-- **Change one thing at a time.** Composite changes that move the metric must be
-  decomposed by ablation before any component is credited.
-- **Inconclusive ≠ negative.** If a change lands inside the noise band *and* Phase 0
-  validation still doesn't track 2024, the result is **inconclusive** — you learned
-  nothing about the change, only about the measurement. Do not KEEP or CUT on an
-  inconclusive result; fix measurement or escalate to the ensemble (§Phase 5) and
-  re-test.
-
-### 1.5 Negative results are results
-
-Every PARK/CUT gets a one-paragraph Decision Log entry: hypothesis, what was built,
-how measured, outcome, and *why* (mechanistic guess). These entries are thesis
-material — a rigorous account of what does **not** move G×E prediction on this
-dataset is a legitimate contribution, and it is the backbone of the fallback in §3.
-
-### 1.6 Risk ordering of the roadmap
-
-The phases are deliberately ordered **cheap/high-confidence first, expensive/
-speculative last.** If the compute or calendar budget runs out mid-plan, the safe
-wins (turn on parent embeddings, fix the tokenizer, fix the env-PCC gradient) are
-already banked, and only the speculative architecture work is lost.
-
----
-
-## 2. Development plan (phased)
-
-Each phase states a **hypothesis**, what to **build**, the **pre-registered bar**,
-**if it fails**, and the **keep/cut default**. Phases are gated: do not start *n+1*
-until *n*'s decisions are logged.
-
-### Phase 0 — Make the result measurable (PREREQUISITE; blocks everything)
-
-- **Hypothesis.** A validation scheme that mimics 2024 (novel parent1 × known tester,
-  novel year) will rank configs more faithfully than LEO, and a seed/fold ensemble
-  harness will let us read small deltas through the noise.
-- **Build.** (1) **Cross-Tester / Leave-Year-and-Genotype-Out (LYGO)** validation:
-  hold out hybrids whose parent1 is unseen but whose tester is in {PHP02, LH287}, in a
-  held-out year — the only split that matches the 2024 genetic+temporal task (see
-  Strategy D in `analyze_holdout_strategies.py`). (2) A **seed-ensemble + fold harness**
-  that reports mean ± σ for any config in one command. (3) Keep LEO as a secondary
-  diagnostic, not the selector.
-- **Bar.** Validation–test rank correlation across a handful of known runs visibly
-  better than LEO's; harness produces ±σ bands automatically.
-- **If it fails.** If no holdout tracks 2024 (a real possibility per the diagnostics),
-  fall through to **ensemble-over-configs** as the selection-free strategy (Phase 5)
-  and treat all single-config deltas as inconclusive.
-- **Default.** KEEP (this is infrastructure; it stays regardless of headline).
-
-### Phase 1 — Feature signal (highest expected value)
-
-- **Hypothesis.** The 0.42→0.45 gap is dominated by *missing input signal*: season-
-  aggregated covariates destroy timing-of-stress (the physical basis of G×E), and the
-  most test-relevant feature — parental identity — is currently disabled.
-- **Build.**
-  1. **Temporal weather / envirotyping encoder.** Pull raw daily weather per
-     environment from NASA POWER by (lat, lon, planting→harvest) — coordinates already
-     exist in preprocessing. Compute biologically-meaningful series (GDD, VPD, ET0,
-     P−ETP, FRUE; cf. EnvRtype) and encode the `(T_days, n_vars)` sequence (small
-     temporal transformer or 1D-conv/SSM) into an env-temporal embedding concatenated
-     with — or replacing — the aggregated covariates. **This is the single change most
-     likely to clear 0.45 because it adds new information.** See §5.1.
-  2. **Per-feature tokenizer (FT-Transformer style).** Replace the shared
-     `nn.Linear(1, n_embd)` env projection and shared `vocab=3` marker embedding so
-     feature/locus identity lives in *content*, not only in the sinusoidal code. See
-     §5.2. *(Correctness fix — keep on principle.)*
-  3. **Enable existing features.** Turn on `use_parent_embeddings` (P1/P2 GCA tokens —
-     directly targets novel-cross transfer) and `use_dual_channel` (additive +
-     dominance — dominance is hybrid vigor). Both are implemented and off in the best
-     run; ablate each.
-- **Bar.** Per change, +0.005 env-PCC over baseline beyond the ±σ band, on the Phase 0
-  selector.
-- **If it fails.** Weather null → **PARK** behind a flag (re-test after Phase 4 depth;
-  a 1-block model may be unable to exploit a rich temporal embedding). Parent/dual-
-  channel null → PARK + document (suggests GCA is already implicit in the marker
-  tokens). Tokenizer is a correctness fix → **KEEP** regardless.
-- **Default.** KEEP tokenizer; KEEP features that clear the bar, else PARK.
-
-### Phase 2 — Objective & optimization (cheap, stabilizing)
-
-- **Hypothesis.** The env-PCC gradient is computed on too-small effective batches and
-  the auxiliary "contrastive" loss is weak; fixing both lowers gradient variance and
-  sharpens within-env ranking.
-- **Build.**
-  1. **Differentiable cross-GPU env-PCC.** `utils/loss.py:envwise_pcc` uses *local*
-     sufficient statistics ("no all-reduce to preserve gradients"); with microbatch
-     256 and 32/env, each `r_e` is over ~32 samples on ~8 envs/GPU. All-gather the
-     per-env stats `(count, Σx, Σy, Σxx, Σyy, Σxy)` with `torch.distributed.nn` (the
-     gather is differentiable) and form `r_e` over the full 8192 batch. See §5.3.
-     *(Correctness fix.)*
-  2. **Fisher-z training ablation.** Keep plain macro-r for *reporting* (matches the
-     metric), but test a Fisher-z'd *training* loss so a few near-±1 environments
-     don't dominate the gradient.
-  3. **Soft-rank auxiliary.** Add a small `envspearman` / ListMLE term (already have
-     differentiable soft ranks) to the env-PCC objective.
-- **Bar.** Lower run-to-run σ for (1); +0.005 for (2)/(3).
-- **If it fails.** (1) KEEP regardless (correct gradient over a larger sample is the
-  right computation). (2)/(3) CUT if flat — these are objective tweaks, not
-  information.
-- **Default.** KEEP (1); KEEP (2)/(3) only if they clear the bar.
-
-### Phase 3 — Representation pretraining (leverages the full dataset)
-
-- **Hypothesis.** The encoders are under-trained by a 0.42-PCC supervised signal;
-  self-/cross-supervision on the *full* panel (incl. unlabeled inbreds) yields better
-  initializations.
-- **Build.**
-  1. **Marker MLM.** BERT-style masked-dosage modeling (mask ~15% of loci, predict
-     from context) on all genotypes, learning LD structure; fine-tune on yield. Uses
-     data the supervised loss currently ignores — the "massive dataset" lever.
-  2. **Cross-modal CLIP (G↔E).** Replace the current intra-modal kernel alignment with
-     a genuine cross-modal InfoNCE: an observed plot `(genotype, environment)` is a
-     positive pair; mismatched (genotype, env) pairs are negatives. This learns the
-     G×E manifold directly (which genotypes thrive where). See §5.4. Pretrain encoders,
-     then fine-tune.
-- **Bar.** Improvement in the **fine-tuned** metric, not the pretext loss.
-- **If it fails.** PARK the recipe; retain a checkpoint if cheap. A CLIP null is
-  informative (the batch may lack enough shared genotypes across envs for useful
-  negatives) — log it.
-- **Default.** PARK unless fine-tuned metric clears the bar.
-
-### Phase 4 — Architecture for depth (speculative; do last)
-
-- **Hypothesis.** One block wins today because 2727 flat tokens under O(n²) attention
-  make depth unaffordable/unstable; reducing the token burden unlocks depth that can
-  finally exploit Phase 1–3 signal.
-- **Build.**
-  1. **Perceiver latent bottleneck.** Cross-attend 2727 inputs into 32–64 latents,
-     run a deep stack on the latents, read out from a learned latent. Buys many layers
-     of G×E mixing cheaply.
-  2. **Factorized G×E.** Encode G and E separately; model interaction explicitly via
-     cross-attention / FiLM (E modulates G) — mirrors `y = μ + E + G + G×E` from
-     `fit_decomposition.py` and makes the interaction inspectable.
-  3. **Mamba/SSM on the *ordered* tracks only.** Use selective SSMs on the **marker
-     sequence** (real 1D order → LD; linear-time, enables depth over all 2024 markers)
-     and on the **temporal weather** stream (§1). *Not* on the unordered env-feature
-     set — SSMs exploit order the env tokens don't have.
-- **Bar.** Clears +0.005 *and* the complexity is justified vs. the simplest config
-  that matches it.
-- **If it fails.** **CUT.** Architecture that doesn't pay for its complexity is debt.
-- **Default.** CUT unless clearly justified.
-
-### Phase 5 — Classical floor + blend (also the honest fallback)
-
-- **Hypothesis.** A reaction-norm/GBLUP model captures linear G+E+G×E signal the
-  transformer may under-fit; blending recovers a reliable fraction of a point and
-  sidesteps config-selection.
-- **Build.** A GBLUP / reaction-norm baseline (Jarquín-style EC×marker covariance,
-  optionally enviromic kernels from EnvRtype) and an **ensemble** of the best
-  transformer configs + the GBLUP, weighted on the Phase 0 selector (or simple
-  averaging if nothing tracks). This is the selection-free strategy flagged as
-  "Strategy F" in `analyze_holdout_strategies.py`.
-- **Bar.** Ensemble env-PCC ≥ best single model + its σ.
-- **If it fails.** Ensembling rarely *hurts* macro-PCC; if it does, fall back to the
-  single best calibrated model.
-- **Default.** KEEP the blend as the submission artifact.
+- **Column-shift bug, 2026-05-12 to 10-28** (fixed in `d66cbdc`). In that window
+  every `GxE_Dataset` run had latitude/longitude in the marker tokens (out-of-range
+  ids into an unchecked embedding) and two zeroed env columns. Architecture
+  comparisons from that window cannot support paper claims; re-run them (item 7).
+  j4968492 (July 10) is inside the window and its branch is unrecorded. The
+  February runs and j4227430 predate it. The Oct 26 refit ran from the main
+  checkout, whose uncommitted `utils/dataset.py` already drops the parent columns;
+  that file was last modified before the job started.
+- **The baseline of record cannot be reproduced.** j4227430 (0.42321) left only a
+  plot: no predictions, no checkpoint. The headline must come from the frozen
+  recipe's multi-seed runs (item 5).
+- **"GBLUP" in `data/results/classical_gxe/`** is a PCA-ridge proxy (its own
+  docstring says so). Never call it GBLUP; it scores 0.026 / 0.154.
+- **The collaborator GBLUP/iRF protocol is unknown** (training rows, tuning). The
+  paper needs it, or a reproduction (item 10).
+- **Leaderboard rank** is inconsistent: the proposal said third, the old plan says
+  6th. Recompute it from the official table (item 16).
+- **Uncommitted work in the main checkout** (`GP-Transformer`, branch `main`) is not
+  on `cv00-cohort`: the full-history refit (`utils/refit.py`, `full_refit.slurm`,
+  `configs/`, tests) and the dense marker fill-in pilot. Its Oct 26 refit scored
+  0.402 on one seed, and its Decision Log entry is still marked PENDING there. Ask
+  the user before moving or committing any of it.
 
 ---
 
-## 3. If the full plan does not reach 0.45
+## 4. Tools in place
 
-The plan is built to be **robust to its own failure.** Two backstops:
+```bash
+# reference baselines on 2024 + every CV fold (CPU, about 1 minute)
+python scripts/reference_baselines.py --output-dir data/results/reference_baselines/v1
 
-1. **A reliable floor.** Phase 5 (ensemble + GBLUP blend) almost always recovers a
-   fraction of a point over any single model, and the affine-calibration head already
-   secures competitive RMSE independently of PCC. So the *downside* is bounded near
-   the current 0.42, not below it.
+# any set of saved 2024 predictions on the same rows, with intervals and paired differences
+python scripts/score_predictions.py --output-dir data/results/paper_eval/<name> \
+    --model tf 'checkpoints/<recipe>_s*/<...>_scored_predictions.csv' --rank-only tf \
+    --model ridge_het data/results/reference_baselines/v1/2024/ridge_het.csv.gz --rank-only ridge_het \
+    --reference ridge_het
 
-2. **A defensible thesis result either way.** If 0.45 proves out of reach after the
-   roadmap, the contribution becomes a **rigorous characterization of why** — the
-   validation–test structural mismatch (§0.2) and the novel-cross combining-ability
-   ceiling (§0.1), backed by `analyze_holdout_strategies.py` /
-   `analyze_val_failure.py` and the full Decision Log of measured nulls (§1.5). "Here
-   is the barrier and what it would take to break it" is a legitimate, publishable
-   outcome, and the literature (§6) supports that combining-ability + high-resolution
-   envirotyping is the established lever. Hitting the number is the goal; explaining
-   the number is the fallback — and both are wins.
-
-**What is *not* an acceptable response to failure:** silently deleting parked
-features, tuning hyperparameters against a non-tracking validation set until the
-metric happens to move (that is fitting noise), or reporting a single lucky seed.
-
----
-
-## 4. Decision Log (append-only)
-
-> One entry per experiment. Template:
->
-> ```
-> ### YYYY-MM-DD — <short name>  [KEEP | ITERATE | PARK | CUT]
-> Class:        correctness-fix | additive-feature | arch-swap | pretraining
-> Hypothesis:   …
-> Built:        … (commit / flag)
-> Measured:     split, #seeds, mean ± σ vs baseline 0.42321
-> Outcome:      Δenv-PCC = …  (in/out of noise band)
-> Decision +    KEEP/ITERATE/PARK/CUT because …
->   rationale:  (mechanistic guess if null)
-> ```
-
-### 2026-10-29 — Phase 0: novel-hybrid inner selector vs LEO on cohort CV00  [PRE-REGISTERED]
-Class:        correctness-fix (measurement)
-Hypothesis:   LEO picks checkpoints that memorize known hybrids. A second inner cell made of
-              held-out hybrids (whole parent1 groups) in held-out envs, carved from each fold's
-              training pool, tracks outer new-cross accuracy and picks better checkpoints.
-Built:        branch `cv00-cohort` (VAL_SCHEME=backtest, INNER_HOLDOUT_PARENT1_FRAC=0.15, inner
-              LEO 15% of envs). Both selectors are tracked on one trajectory, so the comparison
-              is paired; outer audit every 25 epochs (never a selector).
-Already seen: job 5784462 (seed 1, plain LEO): outer new-cross PCC fell while LEO rose in 4/5
-              folds. That motivated this entry and does not count toward it.
-Measured:     cohort CV00 v1 folds (data/results/cohort_cv00/v1), control recipe, seeds 1-3
-              (15 runs). Metric: macro env-PCC on outer new hybrids at each selector's checkpoint,
-              averaged over seeds, then uniformly over the 5 folds. 2024 is not scored.
-Success bar:  "Selection is functioning" requires all three:
-              1. novel-selected mean >= LEO-selected mean + 0.01, and novel >= LEO in >= 4/5
-                 folds (seed means);
-              2. mean gap from novel-selected to best audited outer checkpoint <= 0.02;
-              3. seed-mean Spearman(inner novel, outer) over audit points > 0 in >= 4/5 folds.
-Actions:      all met -> KEEP the novel selector as the backtest default and for picking the final
-              2024 model's epoch; start the architecture phase, judged on novel-selected CV00 plus
-              audit-curve shape. Bar 1 met, 2 or 3 not -> ITERATE (max 2 rounds), e.g. a
-              year-block inner holdout. Bar 1 not met -> an inner split alone cannot fix selection;
-              architecture work still proceeds, with recipes compared at fixed epoch budgets chosen
-              leave-one-cohort-out.
-Side reads:   - Marker-mask pilot (MARKER_MASK_PROB=0.2, seed 1, 5 folds) is exploratory: no
-                KEEP/CUT from one seed. Read whether the outer curve still falls after ~50
-                epochs, and its novel-selected score vs control seed 1.
-              - Ridge blend on the 15 control runs (within-env z-scores, w = 0.5, untuned): if it
-                beats both novel-selected transformer and ridge by >= 0.01 on the fold mean, the
-                ridge-anchored design goes first in the architecture phase.
-Outcome:      (2026-10-29, 14/15 control runs: cohort_2014_2015 seed 3 hung at startup on a bad node,
-              RSMI mutex; rerun job 5794956. No bar can flip on that run.)
-              Final, 15/15 (adds rerun 5794956): novel-selected 0.1132 vs LEO-selected 0.1107, per-run
-              audit-best 0.1432 (gap 0.030), blend w = 0.5 0.1484. Verdicts unchanged.
-              Bar 1 FAIL: novel-selected 0.1117 vs LEO-selected 0.1100 (+0.002; bar +0.01); novel >= LEO
-              in 4/5 folds.
-              Bar 2 FAIL: per-run audit-best 0.1421, gap 0.030 (bar <= 0.02).
-              Bar 3 FAIL: seed-mean Spearman(novel, outer) > 0 in 3/5 folds (0.66, 0.01, 0.19, -0.17,
-              -0.45).
-              Why: seed-mean outer curves are nearly flat after epoch 25 (each fold moves 0.01-0.045
-              from epoch 25 to 400: down in 2014-15, 2020-21, 2022-23; up in 2016-17). Every epoch rule
-              lands at 0.110-0.117: LEO 0.110, novel 0.112, LOCO fixed epoch 0.111 (picks 25 in 4/5
-              folds), fixed epoch 25 0.117. The seed-mean-curve oracle is 0.130; the per-run audit max adds
-              ~0.012 of max-over-noise, so bar 2's reference was biased high. Rank-tracking a near-flat
-              curve (bar 3) mostly measures noise.
-              Side reads: ridge blend w = 0.5 is 0.1475 vs ridge 0.1261 and novel-selected 0.1117, beating
-              both in 4/5 folds -> TRIGGERED. Mask 0.2 vs control, seed 1 paired: novel-selected 0.1202 vs
-              0.1167; outer fold mean +0.013 at epoch 50 (up in 5/5 folds), but the curve still falls after
-              epoch 50-75; blend 0.1540 vs 0.1509. Exploratory only.
-Decision +    Per pre-registration (bar 1 not met): the novel selector is not adopted; it stays logged.
-  rationale:  The architecture phase compares recipes at a fixed epoch budget chosen leave-one-cohort-out,
-              ridge-anchored design first (blend side read). Selection is not the bottleneck: the best
-              possible epoch choice adds ~0.018 over any selector, the untuned blend adds +0.036. Open
-              confound: the outer peak (epoch 25-50) comes before the contrastive loss switches on
-              (CONTRASTIVE_WARMUP_EPOCHS=50), so the later decline may be the contrastive term rather than
-              memorization.
-
-### 2026-10-30 — Diagnostic: env-contrastive loss off on cohort CV00  [PRE-REGISTERED]
-Class:        diagnostic (objective ablation)
-Hypothesis:   The env-contrastive term (on at epoch 50, full weight by 100) causes the outer decline
-              after the epoch 25-50 peak. Without it, outer new-cross PCC holds or rises through the run.
-Built:        no model change: CONTRASTIVE_MODE=none on cohort_backtest.slurm. 400 epochs with
-              EARLY_STOP=400 keep the control's 400-epoch cosine horizon. Scored with
-              scripts/loco_fixed_epoch.py.
-Measured:     cohort CV00 v1, seeds 1-3 (15 runs) vs the 15 Phase 0 control runs on the same epochs
-              (0-375, same LR schedule). The seed also sets the inner split, so seeds pair. 2024 is not
-              scored.
-Reference:    control LOCO fixed-epoch score 0.1117 (per seed 0.124 / 0.099 / 0.112); fold-mean outer
-              change from epoch 50 to 375 is -0.010 (down in 4/5 folds).
-Reads:        1. Decline: fold-mean outer change 50 -> 375 >= 0, and >= 0 in >= 4/5 folds -> the
-                 contrastive term drives the decline.
-              2. Level: LOCO score >= control + 0.005, with all 3 paired per-seed differences > 0 ->
-                 removing the term helps new-cross accuracy. (With 3 seeds, the per-seed rule stands in
-                 for the ±σ band.)
-              3. Descriptive: does inner novel still rise after epoch 25 while outer stays flat?
-Actions:      Read 2 met -> KEEP contrastive off as the CV00 control for the architecture phase.
-              Read 1 met, 2 not -> PARK: the decline is contrastive-driven but the fixed-epoch score does
-              not move; the control stays as is. Neither -> the contrastive term is not the issue; the
-              ridge-anchored work targets memorization and year-specific learning.
-Outcome:      (2026-11-03, 14/15 runs: cohort_2016_2017 seed 3 died at epoch 106 on an NCCL broadcast
-              timeout, rank 0 stalled; rerun job 5842367. Paired on the 14 shared (fold, seed) runs.)
-              Final, 15/15 (adds rerun 5842367): LOCO 0.1116 vs control 0.1117 (-0.0002; per seed -0.0001 /
-              +0.0000 / -0.0004). Verdicts unchanged.
-              Read 1 FAIL: outer change 50 -> 375 is -0.012 (>= 0 in 1/5 folds); control on the same runs
-              -0.012.
-              Read 2 FAIL: LOCO 0.1099 vs control 0.1101 (-0.0002; per seed -0.0001 / +0.0000 / -0.0005).
-              Read 3: novel still rises 0.206 -> 0.242 from epoch 25 to 175 while outer goes 0.116 ->
-              0.113 -> 0.104 by 375, as in the control.
-              Also: the trajectories match the control to GPU nondeterminism before epoch 50 (max per-run
-              |d outer| 0.0004 at epoch 25), and the fold-mean outer curves never differ by more than
-              0.001 after the term switches on. At weight 0.1 the env-contrastive term is effectively
-              inert. Because the two recipes are near-identical, this pair cannot test whether val_novel
-              ranks recipes.
-Decision +    Neither read met: the contrastive term is not the cause of the post-epoch-25 plateau or
-  rationale:  decline. Control unchanged (dropping the term would be equivalent). The ridge-anchored work
-              targets memorization and year-specific learning.
-
-### 2026-11-03 — Do known-tester single-year folds rank transformer vs ridge like 2024?  [PRE-REGISTERED]
-Class:        measurement (validation design)
-Why:          Two-year cohorts rank models opposite to 2024: ridge 0.126 > transformer 0.113 on the
-              cohorts, but transformer 0.423 >> ridge 0.04 on 2024 (novel-only 0.355 vs -0.08; earlier
-              probe, same ridge recipe). The cohorts mostly hide the tester (median train rows of the
-              new hybrid's tester: 608 / 8 / 4,276 / 487 / 0), while 2024 is new parent1 x well-known
-              tester (median 8,937; PHP02 54%, LH287 39%). The ridge-anchored plan is withdrawn until a
-              validation scheme agrees with 2024 on this comparison.
-Hypothesis:   Single-year folds restricted to new hybrids whose tester has >= 1,000 train rows
-              reproduce 2024's ranking (transformer >> ridge).
-Built:        build_cohort_folds.py --cohorts 2014-2014,2015-2015,2016-2016,2019-2019
-              --min-tester-train-rows 1000 -> data/results/known_tester_cv00/v1 (year_2014: 11 envs,
-              year_2015: 22, year_2016: 10, year_2019: 24; 7,506 held-out rows). Later years have almost
-              no new hybrids (hybrids are grown two years running). Ridge: cohort_ridge_baseline.py.
-              Transformer: control recipe, 400 epochs, seeds 1-3 (12 runs).
-Known gap:    parent1 is seen in training for 25-77% of these held-out rows vs 19% in 2024, so these
-              folds are easier on the parent1 side.
-Measured:     macro env-PCC on held-out new hybrids, seed means, uniform over the 4 folds.
-              Primary: transformer at its LEO-selected checkpoint (how the 0.423 baseline was selected).
-              Also reported: novel-selected, and LOCO fixed epoch (leave-one-fold-out over 4 folds).
-              Descriptive: the same comparison on rows whose parent1 is unseen in training.
-              2024 is not scored.
-Bar:          "Ranks like 2024" = transformer (LEO-selected) fold mean >= ridge + 0.05 AND transformer >
-              ridge in >= 3/4 folds. (2024's gap is +0.38; this asks for a fraction of it.)
-Actions:      Met -> first validation that agrees with 2024 on a known comparison. Next: check rank
-              agreement on past configs with known 2024 scores (AGENTS Phase 0 bar) before using these
-              folds for model decisions. Not met (including a gap in (0, 0.05) or 2/4 folds) -> no
-              2024-like validation exists in this data: switch to the selection-free path (Phase 5:
-              robust defaults + ensemble over configs), the external dataset for generalization claims,
-              and a paper framed around the validation-test mismatch.
-Outcome:      (2026-11-04, 12/12 runs.) Bar FAIL: transformer LEO-selected 0.0857 vs ridge 0.1401 (-0.054;
-              bar +0.05); transformer > ridge in 1/4 folds (2014 0.066 vs 0.083; 2015 0.130 vs 0.165;
-              2016 -0.006 vs 0.205; 2019 0.153 vs 0.107). Also novel-selected 0.0897, LOCO fixed epoch
-              0.0700. Without the thin 2016 fold (10 envs) it is a tie, 0.116 vs 0.118 (post hoc), not
-              2024's dominance.
-              Descriptive, unseen-parent1 rows: LEO-selected 0.123, novel-selected 0.134, ridge 0.157;
-              transformer ahead only in 2019 (0.281 vs 0.223).
-              Curves match the cohorts: outer peaks at epoch 25 (0.099), then 0.085 while LEO keeps
-              rising.
-              Already known, not new scoring: the past selector audit (jobs 4950736-38, older affcal
-              recipe trained around LYGO holdouts) has 2024 at 0.28-0.29 after one epoch and 0.29-0.35
-              later. On the folds, one epoch gives 0.04-0.06 and training reaches 0.10-0.12. So most of
-              the gap to 2024 exists before the model has trained: something about 2024 is easy in a way
-              these folds are not. Those runs also sit well below the 0.423 baseline of record, a single
-              run on a branch that predates the column-shift bug (same v2 data). Current code has not
-              been scored on 2024.
-Decision +    Per pre-registration: not met. No 2024-like validation found in this data. Do not use
-  rationale:  two-year cohorts or known-tester years to choose models for 2024. Ridge-anchored plan stays
-              withdrawn. Move to the selection-free path, the external dataset for generalization claims,
-              and a paper framed around the mismatch. Open question: what makes 2024 score 0.28 after one
-              epoch.
-
-### 2026-11-04 — Diagnostic: what makes 2024 easy?  [EXPLORATORY; uses 2024 yields, no model selected]
-Class:        diagnostic (test-set structure). Found by looking at 2024, so post hoc throughout.
-Built:        scripts/analyze_test_structure.py -> data/results/test_structure/ (test_structure.csv,
-              per_year.csv). Heterozygosity (het) = genome-wide share of heterozygous markers.
-Correction:   Additive ridge on 2024 is 0.205 on all rows and 0.056 on new hybrids with current code, not
-              the 0.04 / -0.08 of an earlier probe whose code is gone. The entries above that cite 0.04
-              are wrong on that number. On new hybrids, the like-for-like comparison with the folds, the
-              transformer still leads (0.285-0.350 vs 0.056), so the known-tester bar result stands.
-              Non-additive classical models are not behind on 2024: iRF 0.346, collaborator GBLUP 0.330.
-Findings:     1. Rows the folds exclude: known/check hybrids (12% of 2024 rows) add +0.07 to the
-                 transformer (0.350 -> 0.420) and +0.15 to ridge.
-              2. Heterozygosity: het alone, nothing fitted, scores 0.243 on 2024 new hybrids vs a mean of
-                 0.10 on the folds (-0.04 to 0.20). Its sign is positive in every training set. Within-env
-                 het SD is 0.034 in 2024 vs 0.018-0.023 in 2016-2023. Transformer predictions correlate
-                 +0.70 with het on 2024 new hybrids. Across the 10 held-out sets the transformer's score
-                 tracks pcc_het (Spearman 0.72) and ridge's does not (-0.08), which is a plausible reason
-                 the transformer-vs-ridge ranking flips between sets (folds overlap; descriptive only).
-              3. Unexplained: beyond het, the transformer's partial correlation with yield is 0.16-0.25 on
-                 2024 new hybrids vs a mean of 0.07 on the folds. Hybrid ranking repeatability is not the
-                 reason: pairwise env r on 2024 new hybrids is 0.226, within the folds' 0.099-0.284.
-              4. New reference: ridge + het (untuned within-env z-score sum, no training) scores 0.324 on
-                 all 2024 rows (0.243 on new hybrids) and beats the transformer on 8/9 folds (fold means
-                 0.161 vs 0.111 on cohorts, 0.173 vs 0.086 on known-tester years).
-              Whether het acts as heterosis or as a proxy for relatedness to the tester is untested.
-Decision:     None pre-committed. Use ridge + het as the reference a model must beat on the folds.
-
----
-
-## 5. Code appendix (reference skeletons — adapt to live `config`/signatures)
-
-These match the existing `models/model.py` / `utils/loss.py` structure (config-driven,
-flag-gated). They are starting points, not drop-in final code.
-
-### 5.1 Temporal weather encoder
-
-```python
-class WeatherEncoder(nn.Module):
-    """Encode a per-environment daily weather sequence into one env-temporal token.
-    Input:  w (B, T_days, n_wvars)  e.g. GDD, VPD, ET0, P-ETP, FRUE, Tmin/Tmax, precip
-    Output: (B, n_embd)
-    """
-    def __init__(self, n_wvars, n_embd, n_layers=2, n_heads=4, dropout=0.15, kind="transformer"):
-        super().__init__()
-        self.in_proj = nn.Linear(n_wvars, n_embd)
-        self.kind = kind
-        if kind == "transformer":
-            layer = nn.TransformerEncoderLayer(n_embd, n_heads, 4 * n_embd,
-                                               dropout=dropout, batch_first=True, norm_first=True)
-            self.body = nn.TransformerEncoder(layer, n_layers)
-        elif kind == "ssm":
-            # Mamba/S4 over the time axis — natural fit for an ordered series.
-            self.body = build_ssm_stack(n_embd, n_layers)   # external dep
-        self.pool = nn.Linear(n_embd, n_embd)               # attention-pool or mean
-
-    def forward(self, w):
-        h = self.in_proj(w)                 # (B, T, C)
-        h = self.body(h)                    # (B, T, C)
-        return self.pool(h.mean(dim=1))     # (B, C)  — swap mean for attention pool
-```
-Integration: append the returned embedding as an extra token in `_encode`, gated by a
-`config.use_weather_seq` flag, alongside (not instead of) the aggregated covariates
-until the ablation says otherwise.
-
-### 5.2 Per-feature tokenizer (FT-Transformer style)
-
-```python
-class FeatureTokenizer(nn.Module):
-    """Per-feature affine: token_i = v_i * W_i + b_i. Identity in content, not just PE."""
-    def __init__(self, n_features, n_embd):
-        super().__init__()
-        self.weight = nn.Parameter(torch.empty(n_features, n_embd)); nn.init.normal_(self.weight, std=0.02)
-        self.bias   = nn.Parameter(torch.zeros(n_features, n_embd))
-
-    def forward(self, x):                      # x: (B, n_features)
-        return x.unsqueeze(-1) * self.weight + self.bias   # (B, n_features, n_embd)
-```
-Use for the 702 env scalars; for markers, prefer a per-locus embedding table (or add a
-learned locus-position embedding) over the single shared `vocab=3` lookup.
-
-### 5.3 Differentiable cross-GPU env-PCC
-
-```python
-def envwise_pcc_ddp(pred, target, env_id, world_size, eps=1e-8, min_samples=4):
-    """Per-env Pearson over the FULL global batch by all-gathering sufficient stats.
-    Keeps gradients (uses the differentiable all_gather)."""
-    import torch.distributed.nn as distnn
-    pred, target = pred.squeeze(-1).float(), target.squeeze(-1).float()
-    E = int(env_id.max().item()) + 1
-    acc = lambda v: v.new_zeros(E).scatter_add(0, env_id, v)
-    local = torch.stack([acc(torch.ones_like(pred)), acc(pred), acc(target),
-                         acc(pred**2), acc(target**2), acc(pred*target)])      # (6, E)
-    g = torch.stack(distnn.all_gather(local)).sum(0)                            # (6, E) summed over ranks
-    n, sx, sy, sxx, syy, sxy = g
-    n = n.clamp_min(1.0)
-    cov  = sxy/n - (sx/n)*(sy/n)
-    vx   = (sxx/n - (sx/n)**2).clamp_min(eps)
-    vy   = (syy/n - (sy/n)**2).clamp_min(eps)
-    r    = (cov / (vx.sqrt()*vy.sqrt() + eps)).clamp(-1, 1)
-    valid = g[0] >= min_samples
-    return 1.0 - r[valid].mean() if valid.any() else (pred.sum()*0.0 + 1.0)
+# kernel baselines (CPU array of 3 cells; writes frozen predictions, then scores them)
+./submit_kernel_baselines.sh --dry-run
 ```
 
-### 5.4 Cross-modal CLIP loss (G↔E)
-
-```python
-class CrossModalCLIP(nn.Module):
-    """InfoNCE over (genotype, environment) pairs from observed plots.
-    Diagonal = true co-occurrences (positives); off-diagonal = mismatched (negatives)."""
-    def __init__(self, temp=0.07):
-        super().__init__()
-        self.logit_scale = nn.Parameter(torch.tensor(float(np.log(1/temp))))
-
-    def forward(self, g_emb, e_emb):                      # (B, d) each, projected
-        g = F.normalize(g_emb, dim=-1); e = F.normalize(e_emb, dim=-1)
-        logits = self.logit_scale.exp() * g @ e.t()       # (B, B)
-        labels = torch.arange(g.size(0), device=g.device)
-        return 0.5 * (F.cross_entropy(logits, labels) + F.cross_entropy(logits.t(), labels))
-```
-Caveat to test: needs enough distinct genotypes per batch for meaningful negatives;
-env-stratified batching already helps. If negatives are too easy (different envs are
-trivially separable), mine harder negatives within tester groups.
+`data/results/paper_eval/2024_existing_v1/` holds `scores.csv`, `per_env.csv`,
+`paired.csv`, and `manifest.json` (input hashes + git state). The exact command is
+at the top of `logs/paper_eval/score_2024_existing_v1.log`.
 
 ---
 
-## 6. Literature backing
+## 5. Code changes to finish the paper
 
-### G×E genomic prediction, combining ability, envirotyping
-- **Jarquín, D., Crossa, J., Lacaze, X., et al. (2014).** A reaction norm model for
-  genomic selection using high-dimensional genomic and environmental data. *Theor.
-  Appl. Genet.* 127(3):595–607. doi:10.1007/s00122-013-2243-1. — Foundational
-  marker×EC reaction-norm model; justifies factorized/explicit G×E (Phase 4.2) and
-  the reaction-norm baseline (Phase 5).
-- **Jarquín, D., de Leon, N., Romay, C., et al. (2021).** Utility of climatic
-  information via combining ability models to improve genomic prediction for yield
-  within the Genomes to Fields maize project. *Front. Genet.* 11:592769.
-  doi:10.3389/fgene.2020.592769. — *Directly on this dataset:* climate + combining-
-  ability lifts G2F yield prediction; core support for Phase 1 (weather) and the
-  combining-ability framing in §0.
-- **Costa-Neto, G., Galli, G., Carvalho, H.F., Crossa, J., Fritsche-Neto, R. (2021).**
-  EnvRtype: a software to interplay enviromics and quantitative genomics in
-  agriculture. *G3* 11(4):jkab040. doi:10.1093/g3journal/jkab040. — Envirotyping
-  pipeline (NASA POWER → GDD/VPD/ET0/FRUE) and enviromic kernels; the concrete recipe
-  for Phase 1's derived weather features.
-- **Costa-Neto, G., Fritsche-Neto, R., Crossa, J. (2021).** Nonlinear kernels,
-  dominance, and envirotyping data increase the accuracy of genome-based prediction in
-  multi-environment trials. *Heredity* 126:92–106. doi:10.1038/s41437-020-00353-1. —
-  Supports the dominance channel (Phase 1.3) and nonlinear E modeling.
-- **VanRaden, P.M. (2008).** Efficient methods to compute genomic predictions. *J.
-  Dairy Sci.* 91(11):4414–4423. — GRM definition used in `compute_grm_similarity`.
-- **Meuwissen, T.H.E., Hayes, B.J., Goddard, M.E. (2001).** Prediction of total
-  genetic value using genome-wide dense marker maps. *Genetics* 157(4):1819–1829. —
-  Genomic-selection / GBLUP foundation behind Phase 5.
+Status: **done**, **todo**, or **blocked** (blocked = needs a user decision or
+outside input). The order below is the suggested order. Each todo names its files
+and how to know it is done.
 
-### Deep learning for tabular, sequence, and genomic prediction
-- **Gorishniy, Y., Rubachev, I., Khrulkov, V., Babenko, A. (2021).** Revisiting Deep
-  Learning Models for Tabular Data (FT-Transformer). *NeurIPS.* — Per-feature
-  tokenization (Phase 1.2 / §5.2).
-- **Jaegle, A., et al. (2021).** Perceiver: General Perception with Iterative
-  Attention (*ICML*); Perceiver IO (companion). — Latent bottleneck for depth at low
-  token cost (Phase 4.1).
-- **Gu, A., Dao, T. (2023).** Mamba: Linear-Time Sequence Modeling with Selective
-  State Spaces. — SSM on ordered marker/weather tracks (Phase 4.3); see also **Gu,
-  Goel, Ré (2022)**, S4, *ICLR.*
-- **Vaswani, A., et al. (2017).** Attention Is All You Need. *NeurIPS.* — Base
-  encoder.
-- **Shazeer, N., et al. (2017).** Outrageously Large Neural Networks: the Sparsely-
-  Gated Mixture-of-Experts Layer. *ICLR.* — MoE FFN (current best config).
-- **Montesinos-López, O.A., Montesinos-López, A., Crossa, J., et al. (2021).** A
-  review of deep learning applications for genomic selection. *BMC Genomics.* —
-  Survey context for DL-vs-classical in this domain.
+### Done (2026-11-11, committed locally on `cv00-cohort`, not pushed)
 
-### Pretraining & contrastive objectives
-- **Devlin, J., et al. (2019).** BERT: Pre-training of Deep Bidirectional Transformers.
-  *NAACL.* — Masked-token pretraining → marker MLM (Phase 3.1).
-- **He, K., et al. (2022).** Masked Autoencoders Are Scalable Vision Learners. *CVPR.*
-  — High-mask-ratio masked pretraining; alternative MLM framing.
-- **Radford, A., et al. (2021).** Learning Transferable Visual Models From Natural
-  Language Supervision (CLIP). *ICML.* — Cross-modal contrastive → G↔E CLIP
-  (Phase 3.2 / §5.4).
-- **van den Oord, A., Li, Y., Vinyals, O. (2018).** Representation Learning with
-  Contrastive Predictive Coding (InfoNCE). — Contrastive objective behind §5.4.
-- **Chen, T., et al. (2020).** A Simple Framework for Contrastive Learning of Visual
-  Representations (SimCLR). *ICML.* — Projection-head pattern already used in
-  `g_contrast_proj`.
+1. **Shared scorer** — `utils/scoring.py`, `scripts/score_predictions.py`.
+   Reads eval.py's scored predictions, submission files, kernel and collaborator
+   files. Takes observed yields from `y_test.csv` and rejects files whose yields
+   disagree. Environment × seed bootstrap; paired differences; new/known subsets.
+2. **Reference baselines** — `scripts/reference_baselines.py`: grand mean, site
+   mean, oracle env mean, tester mean, het-only, ridge, ridge + het, on 2024 and on
+   both fold sets. Outputs per-row predictions the scorer reads.
+3. **Kernel baselines ported** from `archive/target-backtest-313febb`:
+   `scripts/train_kernel_gxe.py`, `scripts/score_kernel_predictions.py`,
+   `kernel_baselines.slurm`, `submit_kernel_baselines.sh`, plus their 17 tests.
+   They read the CSVs directly, not through `GxE_Dataset`, so the column-shift bug
+   did not touch them.
+6. **Data-use record** — `utils/provenance.py`. `scripts/train.py` writes
+   `checkpoints/<run>/data_use.json`: git commit and dirty flag, argv, Slurm ids,
+   every split's rows/envs/years, the selection rule, and whether test labels were
+   read. Backtests and `scripts/eval.py` append each evaluation.
+   `GxE_Dataset.source_files` records which files each split read. Tests:
+   `tests/test_paper_eval.py`.
 
-### Ranking objectives & training
-- **Blondel, M., et al. (2020).** Fast Differentiable Sorting and Ranking. *ICML.* —
-  Differentiable soft-rank losses (Phase 2.3; existing `envspearman`/`ktau`).
-- **Loshchilov, I., Hutter, F. (2019).** Decoupled Weight Decay Regularization
-  (AdamW). *ICLR.* — Optimizer in use.
-- **Huang, G., et al. (2016).** Deep Networks with Stochastic Depth. *ECCV.* —
-  Stochastic depth in the encoder.
-- Fisher z-transformation (R.A. Fisher, 1915/1921) — variance-stabilizing transform
-  motivating the Phase 2.2 training-loss ablation.
+### Todo — unlocks the GPU runs
 
-### Crop yield / weather-sequence modeling (see also)
-- **Messina, C.D., Technow, F., Tang, T., et al. (2018).** Leveraging biological
-  insight and environmental variation to improve phenotypic prediction: integrating
-  crop growth models with whole-genome prediction. *Eur. J. Agron.* — Crop-growth-
-  model-derived stress features as inputs; conceptual backing for envirotyping over
-  raw season aggregates.
-- **van Klompenburg, T., Kassahun, A., Catal, C. (2020).** Crop yield prediction using
-  machine learning: a systematic literature review. *Comput. Electron. Agric.* —
-  Survey of weather-driven yield models.
-- **Khaki, S., Wang, L. (2019).** Crop yield prediction using deep neural networks.
-  *Front. Plant Sci.* — DNN yield prediction precedent.
+4. **Env-input ablation switch** (C4). `ENV_INPUT_MODE=real|zero|shuffle`, applied
+   in `GxE_Dataset` right after env scaling (`utils/dataset.py`, the
+   `self.e_data = ...` line).
+   - `zero`: every env feature at the training mean (0 after scaling). Sequence
+     length and architecture stay identical.
+   - `shuffle`: a seeded permutation that maps each environment's covariate vector
+     to another environment's, within each split.
+   - Plumb it through `scripts/train.py` and `scripts/eval.py` (eval must use the
+     training run's mode; store it in the checkpoint config), `best_train.slurm`,
+     `cohort_backtest.slurm`, and `data_use.json`.
+   - Note: `E_ENC=False` does nothing in `FullTransformer`; `_build_tokens` in
+     `models/model.py` always adds env tokens.
+   - Done when: a unit test shows `zero` gives constant env rows, and `shuffle`
+     keeps each env's rows identical to each other while differing from the
+     original, and is the same across ranks.
+5. **Frozen recipe + seed-sweep launcher** (C3). **Blocked on the user:** which
+   recipe is frozen. Candidates:
+   - j4227430 (env-affine calibration, yield-scale output, needed for any MSE claim);
+   - j4968492 (no calibration, rank-only).
+   Then:
+   - Write it as one versioned file (`configs/paper_recipe_v1.env`) that the
+     launcher sources. `best_train.slurm` currently hard-codes `export SEED=1` and
+     the recipe.
+   - Add a seed array (seeds 1–5), all runs in one run group, then eval, then the
+     shared scorer.
+   - Done when: `sbatch --array=1-5 paper_2024.slurm` produces five
+     `data_use.json`-stamped runs and a `paper_eval/<recipe>` score table.
+7. **Ablation sweep launcher** (C5). Run the frozen recipe with one change each,
+   3 seeds, on 2024 *and* the cohort folds:
+   - env zero, env shuffle;
+   - dense FFN instead of MoE (`G_ENCODER_TYPE`);
+   - contrastive off (`CONTRASTIVE_MODE=none`; inert at weight 0.1 on folds);
+   - calibration on/off;
+   - marker masking 0.2.
+
+   Only components tested this way may be credited in the paper; describe the rest
+   as descriptive. Pre-register in the Decision Log first.
+
+### Todo — evaluation and analysis
+
+8. **Fold scoring through the shared scorer.** Fold numbers still come from
+   `utils/backtest.calculate_outer_metrics` (drop policy), via
+   `scripts/collect_cohort_backtests.py` and `scripts/loco_fixed_epoch.py`.
+   - Add a fold mode to `score_predictions.py`: truth from `X_train`/`y_train` plus
+     an assignments file, join on `row_index`.
+   - Give it a fold-mean interval (bootstrap environments within each fold, then
+     average over folds).
+   - Done when: the 8-of-9-folds comparison with ridge + het comes with paired
+     intervals.
+9. **One metric implementation.** Make `calculate_outer_metrics`, eval.py's
+   `_safe_pcc`/`save_scoreboard`, `analyze_test_structure.macro_env_pcc`, and
+   `score_kernel_predictions.py` call `utils/scoring` (`undefined="drop"` where a
+   historical number must not move). The transformer defines all environments, so
+   its numbers do not change; add a test that asserts that.
+10. **GBLUP under the same split** (C4).
+    - Re-run the kernel cells from this branch with a clean tree (the July run was
+      at `deb5492`, dirty) and on the same training rows as the frozen recipe. The
+      kernels refit on all of 2014–2023; the LEO transformer drops 15% of
+      environments.
+    - Add a variance-component GBLUP (REML) or justify kernel ridge with an
+      alpha chosen on 2023 as GBLUP-equivalent.
+    - Get the collaborator's GBLUP/iRF protocol, or reproduce it.
+    - Done when: one table row per classical model with a known protocol and the
+      shared-scorer interval.
+11. **Heterozygosity controls.**
+    - Add `--partial-on het` to the scorer: the within-env partial correlation of
+      each model with yield given het, with an interval.
+    - Add a fitted ridge-with-het model (het as a covariate, not the untuned z-sum).
+    - Report every model's correlation with het.
+    - Done when: the paper can state how much of each model's 2024 PCC survives
+      conditioning on het.
+12. **Selection-free ensemble** (the pre-registered path). An equal-weight average
+    of the frozen recipe's seeds, optionally plus classical models, with weights
+    fixed in advance, scored by the shared scorer. `scripts/stack_predictions.py`
+    exists; check it does not fit weights on 2024. Blocked on the framing decision
+    for whether classical models enter.
+13. **Untouched evaluation** (C6). **Blocked:** the "external dataset" the Decision
+    Log names is not identified (for example a G2F 2025 release). Code needed then:
+    a loader for its format mapped onto the 2,224-marker / 702-env schema,
+    frozen-model inference only, one scoring pass, logged before scoring.
+14. **Paper tables and figures.** `scripts/make_paper_tables.py` reads
+    `paper_eval/*` and `reference_baselines/*` and writes LaTeX tables and figures:
+    - the 2024 table with intervals;
+    - per-env forest plot;
+    - fold-vs-2024 ranking plot;
+    - MSE vs site mean;
+    - the data-use table (§6) built from the `data_use.json` files.
+
+    Text-dependent parts wait for the framing decision.
+
+### Todo — reproducibility and release
+
+15. **Release hygiene.**
+    - Export the conda environment (`pytorch-rocm`) to `environment.yml`.
+    - Add a "Reproduce the paper" section to `README.md` with the exact commands
+      from items 2, 5, 7 and 14.
+    - Merge `fix/parent-column-shift` → `cv00-cohort` → `main` and push (ask first;
+      nothing is pushed yet).
+    - Keep `data/results/paper_eval/` manifests with the release.
+16. **Leaderboard comparison** (C1). Put the official G2F 2024 leaderboard in
+    `data/external/g2f_2024_leaderboard.csv` with its source. Compute MERGE's
+    retrospective position by script from the frozen-recipe seed mean and interval,
+    never from a single best run. Label it retrospective in every output.
+
+---
+
+## 6. Data-use disclosure (fill in for the paper)
+
+| Stage | Data | 2024 labels used? | Source of truth |
+|---|---|---|---|
+| Training | 2014–2023 rows minus LEO environments (15%, chosen by `SEED`) | no | `data_use.json` → `training.splits` |
+| Validation / checkpoint selection | LEO environments; backtests: inner LEO and novel cells | no | `training.selection` |
+| Recipe / model comparison, Feb–Nov 2026 | many configs were scored on 2024 and compared | **yes** | wandb `gxe-transformer`, Decision Log |
+| Test-structure diagnostics (2026-11-04) | 2024 yields, post hoc | **yes** | Decision Log 2026-11-04 |
+| Final reporting | frozen recipe, 5 seeds (item 5) | yes, once | `evaluations[]` + `paper_eval/` |
+
+The third row is why the 2024 result is retrospective, not an untouched test.
+The paper must say so (C1, C2).
