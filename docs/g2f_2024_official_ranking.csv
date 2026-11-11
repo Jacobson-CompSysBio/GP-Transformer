@@ -1,0 +1,18 @@
+# G2F 2024 G×E Prediction Competition: official final ranking of qualified teams (Table 1 of the competition paper,
+# "Large Scale Genotype by Environment Model Development Competition Explores New Ways of Predicting Maize Yield from
+# Genomic Data", draft of 2026-08-17; GP-Transformer-canonical-data-pr/Manuscript_G2F_Competition.pdf).
+# Final of each team's three submissions; withdrawn/disqualified teams excluded; the benchmark (previous winner) is not
+# ranked but "slightly outperformed" the winner. ORNL_CompBio (rank 7) is this group's official entry (GBLUP + iRF
+# ensemble; = ensemble_best_gblup_irf in data/results). Prefer this table over docs/g2f_2024_leaderboard.csv (public
+# EvalAI board, which includes entries later withdrawn or disqualified).
+rank,team,pearson_r
+1,PARaBra,0.437
+2,The Cornquerors,0.426
+3,GxE4GoodY,0.414
+4,LisbonBio,0.414
+5,G2Amours(G_et_E),0.405
+6,UFEED,0.403
+7,ORNL_CompBio,0.383
+8,MPB_Group,0.379
+9,MAMAMYA,0.371
+10,MmdlForGxe,0.370

@@ -139,16 +139,30 @@ intervals cover environment sampling only.
   paper needs it, or a reproduction (item 10). The 2026-11-11 upload
   (`shared_memory/main.pdf`, the draft manuscript) does not describe it; the user's
   proposal chapter, which does, has not reached Frontier yet.
-- **Leaderboard rank:** the draft manuscript (`shared_memory/main.pdf`, Table 3) has
-  0.42321 sixth, 0.003 below fifth (0.42574), against the five leading competing
-  entries; the proposal's "third" was wrong. The table is in
-  `docs/g2f_2024_leaderboard.csv` (item 16).
+- **Leaderboard rank depends on the table.**
+  - The official competition paper (Table 1, `docs/g2f_2024_official_ranking.csv`)
+    ranks qualified teams' final submissions. There 0.423 falls between second
+    (0.426) and third (0.414), which is the proposal's "third".
+  - The draft manuscript's "sixth" (`docs/g2f_2024_leaderboard.csv`) uses the public
+    EvalAI board, which includes entries later withdrawn or disqualified.
+  - Use the official table, and never headline a rank (C1).
+  - Competitors had 3 submissions each; this project scored hundreds of runs on 2024
+    before choosing a recipe. Say so wherever a rank appears (C2).
+- **The collaborator GBLUP/iRF are this group's own entry:** ORNL_CompBio, official
+  rank 7 at 0.383, equal to `ensemble_best_gblup_irf` (0.383 here).
+- **The competition winner (PARaBra, 0.437) used no environmental covariates:** a
+  multivariate Gaussian-kernel mixed model (bWGR MegaSEM), averaging environment-specific
+  predictions over each 2024 location's past environments. It is the reference the
+  no-env ablation and item 10 must speak to.
 - **Manuscript text to correct** (draft of 2026-07-28):
   - It says the CCC calibration weight was 0.05; j4227430 used 0.10 (wandb config and
     logged effective weight).
   - It says the checkpoint will be archived, but the checkpoint is gone.
   - Its Table 2 comparisons are single runs at different commits, so they stay
     descriptive (item 7).
+  - The abstract's "calibration reduced MSE by 45.2%" (101 → 55.4) needs the
+    reference point: predicting each site's historical mean gives 8.9, and the
+    winning-style G-only models are near 8.8.
 - **Uncommitted work in the main checkout** (`GP-Transformer`, branch `main`) is not
   on `cv00-cohort`: the full-history refit (`utils/refit.py`, `full_refit.slurm`,
   `configs/`, tests) and the dense marker fill-in pilot. Its Oct 26 refit scored
@@ -281,7 +295,13 @@ and how to know it is done.
       environments.
     - Add a variance-component GBLUP (REML) or justify kernel ridge with an
       alpha chosen on 2023 as GBLUP-equivalent.
-    - Get the collaborator's GBLUP/iRF protocol, or reproduce it.
+    - Get the ORNL_CompBio GBLUP/iRF protocol (this group's own competition entry).
+    - Add a winner-style G-only baseline: Gaussian-kernel genomic prediction per
+      environment, averaged over each 2024 location's past environments (the
+      competition winner's MegaSEM scheme, simplified). Better still, obtain the
+      official top teams' 2024 prediction files (the competition paper's ensemble
+      analysis used them) and score them with the shared scorer, including pairwise
+      ensembles with MERGE.
     - Done when: one table row per classical model with a known protocol and the
       shared-scorer interval.
 11. **Heterozygosity controls.**
@@ -331,12 +351,12 @@ and how to know it is done.
     - Merge `fix/parent-column-shift` → `cv00-cohort` → `main` and push (ask first;
       nothing is pushed yet).
     - Keep `data/results/paper_eval/` manifests with the release.
-16. **Leaderboard comparison** (C1). The table is in `docs/g2f_2024_leaderboard.csv`
-    (five leading competing entries, from the draft manuscript; source URL inside).
+16. **Leaderboard comparison** (C1). Use the official ranking,
+    `docs/g2f_2024_official_ranking.csv` (top 10 qualified teams, competition paper
+    Table 1). `docs/g2f_2024_leaderboard.csv` (public EvalAI board) is kept for
+    reference only.
     Compute MERGE's retrospective position by script from the frozen-recipe seed mean
     and interval, never from a single best run. Label it retrospective in every output.
-    The file stops at fifth place, so a lower seed mean can only be placed "below fifth"
-    without the full table.
 
 ---
 
