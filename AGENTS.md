@@ -30,20 +30,30 @@ change still needed and the rules for doing them.
 | C5 | Architecture claims: matched multi-seed ablations, or call the comparisons descriptive | 7 |
 | C6 | An untouched or prospective evaluation | 13 |
 
-**Open decision (the user's, not an agent's):** the paper's central claim.
-(a) "MERGE is competitive on 2024, with characterized limits", or (b) "G2F
-validation splits do not predict the test year; here is why and what it does to
-model selection" (the 2026-11-04 pre-registered fallback). Items 4, 5, 7 and 8 are
-needed under either framing. Do not write framing-dependent code (item 14's text,
-the ensemble in 12) until the user decides.
+**Decisions (user, 2026-11-11):**
+
+- **Central claim:** "MERGE is competitive on 2024, with characterized limits."
+  - The headline is the frozen recipe's seed mean against the references.
+  - The limits section covers:
+    - folds that rank models the other way;
+    - dependence on heterozygosity;
+    - parity with GBLUP/iRF on known hybrids;
+    - MSE against the site mean;
+    - the retrospective status of 2024.
+- **Frozen recipe:** j4227430, the env-affine-calibrated run of record (0.42321).
+  It left no checkpoint, so the recipe must be reconstructed and checked before
+  any 2024 run (item 5).
+- **Untouched evaluation:** the user is obtaining an external G×E dataset (item 13).
 
 ---
 
 ## 2. Rules for paper work
 
-1. **Freeze the recipe.** No hyperparameter, architecture, or epoch choice may be
-   made by looking at 2024 scores. The frozen recipe is chosen once (item 5) and
-   every 2024 number after that uses it.
+1. **Freeze the recipe.** The frozen recipe is j4227430's (item 5). No
+   hyperparameter, architecture, or epoch choice may be made by looking at 2024
+   scores, and every 2024 number for the headline uses this recipe unchanged, even
+   if its 5-seed mean comes in below 0.423. A single best-of-many run is expected
+   to regress.
 2. **One scorer.** Every 2024 number in the paper comes from
    `scripts/score_predictions.py` (`utils/scoring.py`). Report n_seeds, the interval,
    and n_envs_defined. Undefined environments score r = 0 (`--undefined zero`), so
@@ -203,18 +213,37 @@ and how to know it is done.
    - Done when: a unit test shows `zero` gives constant env rows, and `shuffle`
      keeps each env's rows identical to each other while differing from the
      original, and is the same across ranks.
-5. **Frozen recipe + seed-sweep launcher** (C3). **Blocked on the user:** which
-   recipe is frozen. Candidates:
-   - j4227430 (env-affine calibration, yield-scale output, needed for any MSE claim);
-   - j4968492 (no calibration, rank-only).
-   Then:
-   - Write it as one versioned file (`configs/paper_recipe_v1.env`) that the
-     launcher sources. `best_train.slurm` currently hard-codes `export SEED=1` and
-     the recipe.
-   - Add a seed array (seeds 1–5), all runs in one run group, then eval, then the
-     shared scorer.
-   - Done when: `sbatch --array=1-5 paper_2024.slurm` produces five
-     `data_use.json`-stamped runs and a `paper_eval/<recipe>` score table.
+5. **Frozen recipe (j4227430) + seed-sweep launcher** (C3). j4227430 ran on the
+   `affine-shift` branch, which has 4 commits that never reached `cv00-cohort`. About
+   1,750 lines of training code differ between the two (`git diff --stat affine-shift
+   cv00-cohort`). Its logs, checkpoint, predictions and local wandb files are gone.
+   1. **Recover the exact recipe:**
+      - Read run j4227430's config and git metadata from wandb (`jail-ai/gxe-transformer`,
+        read-only API). The commit is between `08b0ee5` and `5c56c10`.
+      - Check that the recovered config produces the run name
+        `fulltf+strat+leo+affcal+contre_econtr0.1t0.5_moeenc8e2k256h_shared256h_lb0.01_envpcc_8192gbs_0.0001lr_1e-05wd_3000epochs_200es_1gxe_4heads_256emb_0.15do__s1_j4227430`.
+      - The `affine-shift` tip's `best_train.slurm` defaults to
+        `CALIBRATION_MODE=none`, so the calibration settings must come from wandb, not
+        the launcher.
+   2. **Write it as one versioned file**, `configs/paper_recipe_v1.env`, holding every
+      env var the launcher reads, plus the source commit.
+   3. **Equivalence check without 2024.** Show that `cv00-cohort` trains the same
+      model as j4227430's commit. On CPU with the synthetic panel and the real data:
+      - the same LEO validation envs for seed 1;
+      - identical dataset tensors;
+      - identical model outputs and loss for identical weights and batch.
+
+      Then one GPU run per codebase at seed 1, comparing LEO-validation curves only.
+      Every difference found is either a bug fix to keep (column shift) or must be
+      matched behind a flag. Record the outcome in the Decision Log.
+   4. **Pre-register** the 5-seed run in the Decision Log. Metric: 2024 macro
+      env-PCC seed mean with env × seed interval; also new/known subsets and env-MSE
+      against the site mean. The number is reported whatever it is.
+   5. **Launcher** `paper_2024.slurm`: sources the recipe file, seed array 1–5, one
+      run group, then eval, then the shared scorer. `best_train.slurm` hard-codes
+      `export SEED=1` and the recipe; leave it alone. Done when
+      `sbatch --array=1-5 paper_2024.slurm` produces five `data_use.json`-stamped runs
+      and `data/results/paper_eval/paper_recipe_v1/`.
 7. **Ablation sweep launcher** (C5). Run the frozen recipe with one change each,
    3 seeds, on 2024 *and* the cohort folds:
    - env zero, env shuffle;
@@ -224,7 +253,8 @@ and how to know it is done.
    - marker masking 0.2.
 
    Only components tested this way may be credited in the paper; describe the rest
-   as descriptive. Pre-register in the Decision Log first.
+   as descriptive. Pre-register in the Decision Log first. For the frozen recipe,
+   "calibration off" changes the output scale, so score that arm `--rank-only`.
 
 ### Todo — evaluation and analysis
 
@@ -235,7 +265,10 @@ and how to know it is done.
      an assignments file, join on `row_index`.
    - Give it a fold-mean interval (bootstrap environments within each fold, then
      average over folds).
-   - Done when: the 8-of-9-folds comparison with ridge + het comes with paired
+   - Run the frozen recipe on both fold sets (9 folds × 3 seeds, GPU): the existing
+     fold runs used the cohort control recipe (no calibration, 400 epochs), not
+     j4227430's. The limits section must show the frozen recipe's own fold behavior.
+   - Done when: the frozen recipe vs ridge + het on every fold comes with paired
      intervals.
 9. **One metric implementation.** Make `calculate_outer_metrics`, eval.py's
    `_safe_pcc`/`save_scoreboard`, `analyze_test_structure.macro_env_pcc`, and
@@ -259,15 +292,26 @@ and how to know it is done.
     - Report every model's correlation with het.
     - Done when: the paper can state how much of each model's 2024 PCC survives
       conditioning on het.
-12. **Selection-free ensemble** (the pre-registered path). An equal-weight average
-    of the frozen recipe's seeds, optionally plus classical models, with weights
-    fixed in advance, scored by the shared scorer. `scripts/stack_predictions.py`
-    exists; check it does not fit weights on 2024. Blocked on the framing decision
-    for whether classical models enter.
-13. **Untouched evaluation** (C6). **Blocked:** the "external dataset" the Decision
-    Log names is not identified (for example a G2F 2025 release). Code needed then:
-    a loader for its format mapped onto the 2,224-marker / 702-env schema,
-    frozen-model inference only, one scoring pass, logged before scoring.
+12. **Seed ensemble.** One supplementary row: the equal-weight average of the 5
+    frozen-recipe seeds' predictions (within-env z-scores if any seed is rank-only).
+    No weights are fitted. Under the chosen framing, classical blends stay out of the
+    headline; the collaborator ensemble is reported only as their row.
+    `scripts/stack_predictions.py` exists; check it fits nothing on 2024 before
+    reusing it.
+13. **Untouched evaluation** (C6). The user is obtaining an external G×E dataset;
+    its format is not known yet.
+    - The frozen model can only be applied if the new data is mapped onto its
+      inputs: the same 2,224 markers (impute or lift over from the new panel; see the
+      dense fill-in pilot, `scripts/dense_fillin_pilot.py` in the main checkout) and
+      the same 702 env features (rebuild them from raw weather/soil with the
+      preprocessing pipeline, `scripts/build_canonical_v4.py`, `utils/canonical_data.py`).
+    - Before the data arrives:
+      - confirm the env-feature pipeline rebuilds the existing 2024 features from
+        raw inputs exactly;
+      - write the loader interface;
+      - write the frozen-model inference path (no training, no tuning).
+    - When it arrives: pre-register, map the features, score once with the shared
+      scorer and the same reference baselines (refit on G2F 2014–2023 only).
 14. **Paper tables and figures.** `scripts/make_paper_tables.py` reads
     `paper_eval/*` and `reference_baselines/*` and writes LaTeX tables and figures:
     - the 2024 table with intervals;
@@ -276,7 +320,8 @@ and how to know it is done.
     - MSE vs site mean;
     - the data-use table (§6) built from the `data_use.json` files.
 
-    Text-dependent parts wait for the framing decision.
+    Order follows the framing: the headline table first, then one figure or table
+    per limit listed in §1.
 
 ### Todo — reproducibility and release
 
