@@ -46,6 +46,56 @@ def normalize_env_categorical_mode(value: str) -> str:
     )
 
 
+ENV_INPUT_MODES = ("real", "zero", "shuffle")
+
+
+def normalize_env_input_mode(value: str | None) -> str:
+    mode = "real" if value is None or str(value).strip() == "" else str(value).strip().lower()
+    if mode not in ENV_INPUT_MODES:
+        raise ValueError(f"env_input_mode must be one of {ENV_INPUT_MODES} (got {value!r})")
+    return mode
+
+
+def apply_env_input_mode(e_scaled: np.ndarray, envs, mode: str, seed: int = 0) -> tuple[np.ndarray, dict]:
+    """Env-input ablations for the no-environment and shuffled-environment baselines.
+
+    real     unchanged.
+    zero     every feature at the training mean (0 after the training-fit scaler), so the
+             model sees the same sequence with no environmental information.
+    shuffle  each environment receives another environment's covariate vector: a seeded
+             cyclic shift of a random order of the split's environments, so no
+             environment keeps its own. Rows of one environment stay identical to each
+             other. Depends only on the seed and the sorted environment names, so every
+             DDP rank builds the same mapping.
+    """
+    mode = normalize_env_input_mode(mode)
+    if mode == "real":
+        return e_scaled, {"mode": "real"}
+    if mode == "zero":
+        return np.zeros_like(e_scaled), {"mode": "zero"}
+    names = np.asarray(envs).astype(str)
+    unique = np.array(sorted(set(names)))
+    if len(unique) < 2:
+        raise ValueError("env_input_mode='shuffle' needs at least two environments in the split")
+    codes = pd.Categorical(names, categories=unique).codes
+    sums = np.zeros((len(unique), e_scaled.shape[1]), dtype=np.float64)
+    np.add.at(sums, codes, e_scaled)
+    means = sums / np.bincount(codes, minlength=len(unique))[:, None]
+    order = np.random.default_rng(int(seed)).permutation(len(unique))
+    donor = np.empty(len(unique), dtype=np.int64)
+    donor[order] = np.roll(order, -1)
+    shuffled = means[donor[codes]].astype(e_scaled.dtype, copy=False)
+    info = {
+        "mode": "shuffle",
+        "seed": int(seed),
+        "n_envs": int(len(unique)),
+        # env covariates are per environment; a nonzero value means rows got their donor's mean
+        "max_within_env_deviation": float(np.abs(e_scaled - means[codes]).max()),
+        "receives_covariates_of": {str(unique[i]): str(unique[donor[i]]) for i in range(len(unique))},
+    }
+    return shuffled, info
+
+
 def _normalize_env_cat(s: pd.Series) -> pd.Series:
     """Normalize categorical env values and map missing/empty to UNK."""
     out = s.fillna(ENV_CAT_UNK).astype(str).str.strip()
@@ -288,6 +338,8 @@ class GxE_Dataset(Dataset):
                  parent_vocab: Optional[Dict[str, int]] = None,
                  decomposition_path: Optional[str] = None,
                  decomposition_payload: Optional[Dict[str, object]] = None,
+                 env_input_mode: str = "real",
+                 env_input_seed: int = 0,
                  ):
         
         """
@@ -330,6 +382,8 @@ class GxE_Dataset(Dataset):
             parent_vocab (Optional[Dict[str, int]]): train-fitted parent vocabulary, with 0 reserved for UNK
             decomposition_path (Optional[str]): JSON from fit_decomposition.py for SINN-style targets
             decomposition_payload (Optional[Dict[str, object]]): pre-loaded decomposition dict
+            env_input_mode (str): 'real', 'zero' or 'shuffle' (see apply_env_input_mode)
+            env_input_seed (int): seed for env_input_mode='shuffle'
         """
         super().__init__()
         self.split = split
@@ -689,6 +743,11 @@ class GxE_Dataset(Dataset):
             if scaler is None:
                 raise ValueError("For val/test/sub you must pass a fitted scaler.")
             e_scaled = self.scaler.transform(e_block)
+        # no-env / shuffled-env ablations; the scaler above is always fit on the real features
+        self.env_input_mode = normalize_env_input_mode(env_input_mode)
+        e_scaled, self.env_input_info = apply_env_input_mode(
+            np.asarray(e_scaled), self.meta["Env"].to_numpy(), self.env_input_mode, env_input_seed
+        )
         self.e_data = pd.DataFrame(e_scaled, columns=self.e_cols, index=self.g_data.index)
 
         ### TARGETS / METADATA FOR OUTPUTS ###

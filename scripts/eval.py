@@ -89,7 +89,9 @@ def load_data(args,
               marker_stats: dict | None = None,
               g_input_type: str = "tokens",
               env_categorical_mode: str = "drop",
-              parent_vocab: dict | None = None):
+              parent_vocab: dict | None = None,
+              env_input_mode: str = "real",
+              env_input_seed: int = 0):
 
     ds = GxE_Dataset(
         split=split,
@@ -101,6 +103,8 @@ def load_data(args,
         env_categorical_mode=env_categorical_mode,
         marker_stats=marker_stats,
         parent_vocab=parent_vocab,
+        env_input_mode=env_input_mode,
+        env_input_seed=env_input_seed,
     )
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False, pin_memory=True)
     return ds, loader
@@ -421,6 +425,9 @@ def load_model(device: torch.device,
         ("onehot" if bool(config.get("env_cat_embeddings", False)) else getattr(args, "env_categorical_mode", "drop")),
     )
     env_categorical_mode = normalize_env_categorical_mode(env_categorical_mode)
+    # the test split must see the same env-input ablation the model trained with
+    env_input = {"mode": normalize_env_input_mode(config.get("env_input_mode", "real")),
+                 "seed": int(config.get("env_input_seed", 0))}
     full_tf_mlp_type = config.get("full_tf_mlp_type", getattr(args, "full_tf_mlp_type", None))
     calibration_mode = config.get("calibration_mode", getattr(args, "calibration_mode", "none"))
     use_parent_embeddings = config.get("use_parent_embeddings", getattr(args, "use_parent_embeddings", False))
@@ -519,7 +526,7 @@ def load_model(device: torch.device,
     model.load_state_dict(state, strict=False)
     model.eval()
 
-    return model, y_scalers, env_scaler, marker_stats, g_input_type, env_categorical_mode, parent_vocab
+    return model, y_scalers, env_scaler, marker_stats, g_input_type, env_categorical_mode, parent_vocab, env_input
 
 def main():
     args = parse_args()
@@ -553,7 +560,9 @@ def main():
         torch.cuda.set_device(0)
     set_seed(args.seed)
     print("Loading model...")
-    model, y_scalers, env_scaler, marker_stats, g_input_type, env_categorical_mode, parent_vocab = load_model(device, args)
+    model, y_scalers, env_scaler, marker_stats, g_input_type, env_categorical_mode, parent_vocab, env_input = \
+        load_model(device, args)
+    print(f"[INFO] env input mode: {env_input['mode']} (seed {env_input['seed']})")
     
     # load data
     print("Loading data...")
@@ -564,6 +573,8 @@ def main():
                                     g_input_type=g_input_type,
                                     env_categorical_mode=env_categorical_mode,
                                     parent_vocab=parent_vocab,
+                                    env_input_mode=env_input["mode"],
+                                    env_input_seed=env_input["seed"],
                                     split="test",
                                     batch_size=32)
 

@@ -144,6 +144,91 @@ class ReferenceBaselineTests(unittest.TestCase):
         self.assertAlmostEqual(float(np.mean(preds["ridge_het"])), 0.0, places=6)
 
 
+class EnvInputModeTests(unittest.TestCase):
+    def _panel(self):
+        rng = np.random.default_rng(5)
+        envs = np.repeat([f"E{i}_2020" for i in range(7)], 4)
+        per_env = {e: rng.normal(size=6) for e in np.unique(envs)}
+        return np.stack([per_env[e] for e in envs]).astype(np.float32), envs
+
+    def test_zero_gives_training_mean_everywhere(self):
+        from utils.dataset import apply_env_input_mode
+
+        e, envs = self._panel()
+        out, info = apply_env_input_mode(e, envs, "zero")
+        self.assertEqual(info["mode"], "zero")
+        self.assertTrue((out == 0).all())
+        self.assertEqual(out.shape, e.shape)
+
+    def test_shuffle_is_a_seeded_derangement_of_whole_environments(self):
+        from utils.dataset import apply_env_input_mode
+
+        e, envs = self._panel()
+        out, info = apply_env_input_mode(e, envs, "shuffle", seed=3)
+        again, _ = apply_env_input_mode(e, envs, "shuffle", seed=3)
+        np.testing.assert_array_equal(out, again)  # same on every rank
+        mapping = info["receives_covariates_of"]
+        self.assertEqual(sorted(mapping.values()), sorted(mapping))  # a permutation
+        self.assertTrue(all(src != dst for src, dst in mapping.items()))  # nobody keeps its own
+        for env in np.unique(envs):
+            rows = out[envs == env]
+            self.assertTrue((rows == rows[0]).all())  # one vector per env
+            donor_rows = e[envs == mapping[env]]
+            np.testing.assert_allclose(rows[0], donor_rows[0], rtol=1e-6)
+        self.assertAlmostEqual(info["max_within_env_deviation"], 0.0, places=6)
+        other, _ = apply_env_input_mode(e, envs, "shuffle", seed=4)
+        self.assertFalse(np.array_equal(out, other))
+
+    def test_unknown_mode_is_rejected(self):
+        from utils.dataset import normalize_env_input_mode
+
+        self.assertEqual(normalize_env_input_mode(None), "real")
+        with self.assertRaises(ValueError):
+            normalize_env_input_mode("off")
+
+    def test_dataset_applies_mode_after_a_scaler_fit_on_real_features(self):
+        from tests.test_gxe_plan import _write_synthetic_gxe_data
+        from utils.dataset import GxE_Dataset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_synthetic_gxe_data(root)
+            kwargs = dict(split="train", data_path=f"{root}/", scale_targets=False, val_scheme="leo",
+                          leo_val_fraction=0.40, leo_seed=11)
+            real = GxE_Dataset(**kwargs)
+            zero = GxE_Dataset(**kwargs, env_input_mode="zero")
+            shuf = GxE_Dataset(**kwargs, env_input_mode="shuffle", env_input_seed=2)
+            np.testing.assert_allclose(zero.scaler.mean_, real.scaler.mean_)
+            self.assertTrue((zero.e_data.to_numpy() == 0).all())
+            self.assertFalse(np.allclose(shuf.e_data.to_numpy(), real.e_data.to_numpy()))
+            np.testing.assert_array_equal(shuf.g_data.to_numpy(), real.g_data.to_numpy())
+            np.testing.assert_array_equal(shuf.total_series.to_numpy(), real.total_series.to_numpy())
+            self.assertEqual(shuf.env_input_info["mode"], "shuffle")
+            test = GxE_Dataset(split="test", data_path=f"{root}/", scaler=real.scaler, scale_targets=False,
+                               parent_vocab=real.parent_vocab, env_input_mode="zero")
+            self.assertTrue((test.e_data.to_numpy() == 0).all())
+
+    def test_run_names_mark_env_ablations(self):
+        import argparse
+        import os
+        from unittest import mock
+        from utils.utils import make_run_name
+
+        args = argparse.Namespace(g_enc=True, e_enc=True, ld_enc=True, wg=True, residual=False, full_transformer=True,
+                                  gxe_enc="tf", env_stratified=True, val_scheme="leo", calibration_mode="env_affine",
+                                  loss="envpcc", loss_weights="1.0", gbs=8192, lr=1e-4, weight_decay=1e-5,
+                                  num_epochs=3000, early_stop=200, g_layers=1, ld_layers=1, mlp_layers=1,
+                                  gxe_layers=1, heads=4, emb_size=256, dropout=0.15, batch_size=256,
+                                  scale_targets=False)
+        with mock.patch.dict(os.environ, {"ENV_INPUT_MODE": "real"}):
+            real = make_run_name(args)
+        with mock.patch.dict(os.environ, {"ENV_INPUT_MODE": "shuffle"}):
+            shuffled = make_run_name(args)
+        self.assertNotIn("envshuffle", real)
+        self.assertIn("+envshuffle", shuffled)
+        self.assertEqual(shuffled.replace("+envshuffle", ""), real)
+
+
 class ProvenanceTests(unittest.TestCase):
     def test_training_record_then_evaluations_append(self):
         from utils.provenance import append_evaluation_record, write_training_record

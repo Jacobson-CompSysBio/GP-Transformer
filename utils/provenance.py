@@ -92,7 +92,7 @@ def split_summary(dataset: Any) -> dict[str, Any] | None:
             "n_parent1": int(meta["parent1"].nunique()),
             "n_testers": int(meta["parent2"].nunique()),
         })
-    for attribute in ("backtest_info", "proxy_info"):
+    for attribute in ("env_input_info", "backtest_info", "proxy_info"):
         value = getattr(dataset, attribute, None)
         if value:
             summary[attribute] = value
