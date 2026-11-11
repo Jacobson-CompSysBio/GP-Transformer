@@ -136,9 +136,19 @@ intervals cover environment sampling only.
 - **"GBLUP" in `data/results/classical_gxe/`** is a PCA-ridge proxy (its own
   docstring says so). Never call it GBLUP; it scores 0.026 / 0.154.
 - **The collaborator GBLUP/iRF protocol is unknown** (training rows, tuning). The
-  paper needs it, or a reproduction (item 10).
-- **Leaderboard rank** is inconsistent: the proposal said third, the old plan says
-  6th. Recompute it from the official table (item 16).
+  paper needs it, or a reproduction (item 10). The 2026-11-11 upload
+  (`shared_memory/main.pdf`, the draft manuscript) does not describe it; the user's
+  proposal chapter, which does, has not reached Frontier yet.
+- **Leaderboard rank:** the draft manuscript (`shared_memory/main.pdf`, Table 3) has
+  0.42321 sixth, 0.003 below fifth (0.42574), against the five leading competing
+  entries; the proposal's "third" was wrong. The table is in
+  `docs/g2f_2024_leaderboard.csv` (item 16).
+- **Manuscript text to correct** (draft of 2026-07-28):
+  - It says the CCC calibration weight was 0.05; j4227430 used 0.10 (wandb config and
+    logged effective weight).
+  - It says the checkpoint will be archived, but the checkpoint is gone.
+  - Its Table 2 comparisons are single runs at different commits, so they stay
+    descriptive (item 7).
 - **Uncommitted work in the main checkout** (`GP-Transformer`, branch `main`) is not
   on `cv00-cohort`: the full-history refit (`utils/refit.py`, `full_refit.slurm`,
   `configs/`, tests) and the dense marker fill-in pilot. Its Oct 26 refit scored
@@ -196,54 +206,43 @@ and how to know it is done.
    `GxE_Dataset.source_files` records which files each split read. Tests:
    `tests/test_paper_eval.py`.
 
+4. **Env-input ablation switch** (C4, done 2026-11-11). `ENV_INPUT_MODE=real|zero|shuffle`
+   (`utils/dataset.apply_env_input_mode`), applied right after env scaling, with the
+   scaler always fit on real features.
+   - `zero`: every env feature at the training mean.
+   - `shuffle`: each environment gets another environment's covariate vector, from a
+     seeded cyclic shift that leaves no environment with its own. The mapping is the
+     same on every rank and is recorded in `data_use.json`.
+   - The checkpoint config stores the mode, so `scripts/eval.py` applies it to 2024
+     too. Run names get `+envzero` / `+envshuffle`.
+   - Tests: `EnvInputModeTests` in `tests/test_paper_eval.py`. `E_ENC=False` still does
+     nothing in `FullTransformer`; use this switch.
+
 ### Todo — unlocks the GPU runs
 
-4. **Env-input ablation switch** (C4). `ENV_INPUT_MODE=real|zero|shuffle`, applied
-   in `GxE_Dataset` right after env scaling (`utils/dataset.py`, the
-   `self.e_data = ...` line).
-   - `zero`: every env feature at the training mean (0 after scaling). Sequence
-     length and architecture stay identical.
-   - `shuffle`: a seeded permutation that maps each environment's covariate vector
-     to another environment's, within each split.
-   - Plumb it through `scripts/train.py` and `scripts/eval.py` (eval must use the
-     training run's mode; store it in the checkpoint config), `best_train.slurm`,
-     `cohort_backtest.slurm`, and `data_use.json`.
-   - Note: `E_ENC=False` does nothing in `FullTransformer`; `_build_tokens` in
-     `models/model.py` always adds env tokens.
-   - Done when: a unit test shows `zero` gives constant env rows, and `shuffle`
-     keeps each env's rows identical to each other while differing from the
-     original, and is the same across ranks.
-5. **Frozen recipe (j4227430) + seed-sweep launcher** (C3). j4227430 ran on the
-   `affine-shift` branch, which has 4 commits that never reached `cv00-cohort`. About
-   1,750 lines of training code differ between the two (`git diff --stat affine-shift
-   cv00-cohort`). Its logs, checkpoint, predictions and local wandb files are gone.
-   1. **Recover the exact recipe:**
-      - Read run j4227430's config and git metadata from wandb (`jail-ai/gxe-transformer`,
-        read-only API). The commit is between `08b0ee5` and `5c56c10`.
-      - Check that the recovered config produces the run name
-        `fulltf+strat+leo+affcal+contre_econtr0.1t0.5_moeenc8e2k256h_shared256h_lb0.01_envpcc_8192gbs_0.0001lr_1e-05wd_3000epochs_200es_1gxe_4heads_256emb_0.15do__s1_j4227430`.
-      - The `affine-shift` tip's `best_train.slurm` defaults to
-        `CALIBRATION_MODE=none`, so the calibration settings must come from wandb, not
-        the launcher.
-   2. **Write it as one versioned file**, `configs/paper_recipe_v1.env`, holding every
-      env var the launcher reads, plus the source commit.
-   3. **Equivalence check without 2024.** Show that `cv00-cohort` trains the same
-      model as j4227430's commit. On CPU with the synthetic panel and the real data:
-      - the same LEO validation envs for seed 1;
-      - identical dataset tensors;
-      - identical model outputs and loss for identical weights and batch.
-
-      Then one GPU run per codebase at seed 1, comparing LEO-validation curves only.
-      Every difference found is either a bug fix to keep (column shift) or must be
-      matched behind a flag. Record the outcome in the Decision Log.
-   4. **Pre-register** the 5-seed run in the Decision Log. Metric: 2024 macro
-      env-PCC seed mean with env × seed interval; also new/known subsets and env-MSE
-      against the site mean. The number is reported whatever it is.
-   5. **Launcher** `paper_2024.slurm`: sources the recipe file, seed array 1–5, one
-      run group, then eval, then the shared scorer. `best_train.slurm` hard-codes
-      `export SEED=1` and the recipe; leave it alone. Done when
-      `sbatch --array=1-5 paper_2024.slurm` produces five `data_use.json`-stamped runs
-      and `data/results/paper_eval/paper_recipe_v1/`.
+5. **Frozen recipe (j4227430) + seed-sweep launcher** (C3).
+   - **Done (2026-11-11):**
+     - Recovered from wandb run `tkrp3xxb`: commit `08b0ee5`, `train.slurm` at that
+       commit, best LEO epoch 158, stopped at 359. Saved under
+       `data/results/recipe_fingerprint/j4227430_v1/reference_wandb_tkrp3xxb/`.
+     - Written as `configs/paper_recipe_v1.env`; it rebuilds j4227430's run name
+       exactly.
+     - CPU equivalence via `scripts/recipe_fingerprint.py` (reference worktree
+       `projects/phenotyping/GP-Transformer-08b0ee5`, detached, read-only): IDENTICAL
+       for data, init, forward, losses and sampler.
+     - The loop audit found three calibration-term differences, now matched (see the
+       Decision Log).
+     - Launcher `paper_2024.slurm` (array task id = seed; `RUN_EVAL=False` for
+       training only).
+   - **Next:**
+     1. The pre-registered GPU equivalence run:
+        `sbatch --array=1 --export=ALL,RUN_EVAL=False paper_2024.slurm`, then
+        `python scripts/compare_val_curves.py --run-id-file logs/run_ids/wandb_run_id_<job>_1.txt`.
+        Bar: max |Δ val PCC| ≤ 1e-3 over epochs 0–149.
+     2. If met: pre-register the 5-seed headline (metric: 2024 macro env-PCC seed
+        mean with env × seed interval; new/known subsets; env-MSE against the site
+        mean). Then `sbatch paper_2024.slurm`, and score with the command in its header.
+     3. If not met: no 2024 runs until the loop difference is found.
 7. **Ablation sweep launcher** (C5). Run the frozen recipe with one change each,
    3 seeds, on 2024 *and* the cohort folds:
    - env zero, env shuffle;
@@ -332,10 +331,12 @@ and how to know it is done.
     - Merge `fix/parent-column-shift` → `cv00-cohort` → `main` and push (ask first;
       nothing is pushed yet).
     - Keep `data/results/paper_eval/` manifests with the release.
-16. **Leaderboard comparison** (C1). Put the official G2F 2024 leaderboard in
-    `data/external/g2f_2024_leaderboard.csv` with its source. Compute MERGE's
-    retrospective position by script from the frozen-recipe seed mean and interval,
-    never from a single best run. Label it retrospective in every output.
+16. **Leaderboard comparison** (C1). The table is in `docs/g2f_2024_leaderboard.csv`
+    (five leading competing entries, from the draft manuscript; source URL inside).
+    Compute MERGE's retrospective position by script from the frozen-recipe seed mean
+    and interval, never from a single best run. Label it retrospective in every output.
+    The file stops at fifth place, so a lower seed mean can only be placed "below fifth"
+    without the full table.
 
 ---
 

@@ -501,6 +501,44 @@ Findings:     1. Ridge centering is a label-free choice that moves 2024 ridge fr
 Decision:     None pre-committed. Paper numbers come from scripts/score_predictions.py from now on; the
               publication plan and its open items are in /AGENTS.md.
 
+### 2026-11-11 — Frozen recipe j4227430: reconstruction and CPU equivalence  [DONE]
+Class:        correctness (reproducibility of the frozen recipe)
+Source:       wandb run tkrp3xxb (j4227430), created 2026-03-21, git commit 08b0ee5 (branch affine-shift),
+              launcher train.slurm@08b0ee5. Best LEO epoch 158 (val rank env-PCC 0.31793); early stop at 359;
+              15 optimizer steps/epoch. Effective CCC weight peaked at 0.10: the draft manuscript's "0.05"
+              is wrong. Saved under data/results/recipe_fingerprint/j4227430_v1/reference_wandb_tkrp3xxb/.
+Built:        configs/paper_recipe_v1.env (every launcher variable), paper_2024.slurm,
+              scripts/recipe_fingerprint.py, scripts/compare_val_curves.py. The recipe rebuilds j4227430's
+              run name exactly on this branch.
+CPU check:    scripts/recipe_fingerprint.py on 08b0ee5 vs cv00-cohort (worktree GP-Transformer-08b0ee5):
+              IDENTICAL. Same LEO validation envs for seed 1; bit-identical train/val/test marker tokens,
+              scaled env features, targets, env ids and row order; same parameter layout and seed-1 init;
+              bit-identical rank/calibrated predictions and env embeddings, and equal envpcc, env-similarity,
+              CCC, Huber and MoE losses on a fixed batch with shared weights; same first 15 sampler batches.
+              Loop audit (code reading): LR schedule, AdamW, clipping, selection rule (max LEO rank env-PCC,
+              ties to lower val loss), early stop (>200 epochs), contrastive ramp and seeding all match.
+Differences:  all in the calibration terms (on from epoch 150; the frozen checkpoint is epoch 158).
+              1. Ramp: cv00 reached each weight one epoch earlier. Fixed behind
+                 CALIBRATION_RAMP_ZERO_AT_START (default off; on in the recipe).
+              2. Loss order: cv00 added calibration before the contrastive term. Now after, as in 08b0ee5.
+              3. Huber: cv00 used smooth_l1_loss; now F.huber_loss(delta=HUBER_DELTA), the 08b0ee5 call.
+              4. Kept: cv00's CCC adds 1e-8 to its denominator (rounding level; equal to 8 decimals here).
+              After the changes the fingerprint is still IDENTICAL.
+
+### 2026-11-11 — Frozen recipe: GPU validation-curve equivalence  [PRE-REGISTERED]
+Class:        correctness (reproducibility)
+Hypothesis:   paper_recipe_v1 on cv00-cohort at seed 1 retraces j4227430's LEO validation curve.
+Run:          sbatch --array=1 --export=ALL,RUN_EVAL=False paper_2024.slurm (training only; 2024 is not
+              evaluated). Compared with scripts/compare_val_curves.py against the saved wandb history.
+Metric:       max |val_loss/env_avg_pearson difference| over epochs 0-149 (before calibration starts);
+              also reported: the epoch-0 difference, epochs 150-359, the best epoch and its value.
+Bar:          equivalent if max |diff| over epochs 0-149 <= 1e-3. (The manuscript's two same-commit runs
+              agreed to 4e-6 in final PCC, so 1e-3 allows GPU nondeterminism to compound.)
+Actions:      Met -> the recipe is reproduced on this branch; pre-register and launch the 5-seed headline
+              (paper_2024.slurm, seeds 1-5). Not met -> do not run 2024; bisect the loop (the CPU check
+              already rules out data, model, init, losses and sampler), fix, and re-run this check. A best
+              epoch different from 158 is reported but is not by itself a failure.
+
 ---
 
 ## 5. Code appendix (reference skeletons — adapt to live `config`/signatures)

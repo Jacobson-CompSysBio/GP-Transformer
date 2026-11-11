@@ -1,0 +1,10 @@
+# G2F 2024 G×E Prediction Competition, EvalAI leaderboard (https://eval.ai/web/challenges/challenge-page/2376/leaderboard, visited 2026-07-27)
+# Transcribed from Table 3 of the draft manuscript (shared_memory/main.pdf, 2026-07-28): the five leading competing entries;
+# entries marked "not competing" were omitted there. Metric: macro environment PCC on 2024. Only the top five are listed,
+# so a retrospective score below 0.42574 can be placed only as "below fifth".
+rank,entry,competition_pcc
+1,Naaa,0.45005
+2,NJUST KMG1,0.44402
+3,PARaBra,0.43710
+4,transform(Base),0.42605
+5,The Cornquerors,0.42574
