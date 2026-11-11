@@ -33,6 +33,13 @@ from utils.loss import (
 from utils.utils import *
 from utils.utils import EnvStratifiedSampler, str2bool
 from utils.backtest import calculate_outer_metrics, validate_and_order_outer_predictions
+from utils.provenance import (
+    any_split_reads_test_labels,
+    append_evaluation_record,
+    record_or_warn,
+    split_summary,
+    write_training_record,
+)
 import pandas as pd
 
 load_dotenv()
@@ -710,6 +717,40 @@ def main():
                              "marker_mask_prob": marker_mask_prob,
                              "n_parents": train_ds.n_parents},
                              allow_val_change=True)
+
+        # what trained this run, what chooses its checkpoint, and whether 2024 labels were read
+        checkpoint_rules = {"best_leo.pt": "max val_loss/env_avg_pearson on the inner validation split"}
+        if inner_novel_enabled:
+            checkpoint_rules["best_novel.pt"] = "max val_novel/env_avg_pearson (held-out parent1 groups)"
+        data_use_path = record_or_warn(write_training_record, run_ckpt_dir, {
+            "run_name": wandb_run_name,
+            "args": vars(args),
+            "seed": int(args.seed),
+            "validation": {
+                "scheme": val_scheme,
+                "leo_val_fraction": leo_val_fraction,
+                "leo_seed": int(args.seed),  # the seed also picks the held-out environments
+                "backtest_fold_id": backtest_fold_id,
+                "inner_holdout_parent1_frac": inner_holdout_parent1_frac,
+                "inner_selector": inner_selector,
+                "proxy_validation_mode": proxy_validation_mode,
+            },
+            "splits": {
+                "train": split_summary(train_ds),
+                "val": split_summary(val_ds),
+                "val_novel": split_summary(val_novel_ds),
+                "proxy_diagnostic": split_summary(proxy_val_ds),
+            },
+            "selection": {
+                "primary_metric": selection_metric,
+                "checkpoints": checkpoint_rules,
+                "early_stop_patience_epochs": int(args.early_stop),
+                "max_epochs": int(args.num_epochs),
+            },
+            "test_labels_read_during_training": any_split_reads_test_labels(
+                train_ds, val_ds, val_novel_ds, proxy_val_ds),
+        })
+        print(f"[INFO] Data-use record: {data_use_path}")
         for name in loss_function.names:
             run.define_metric(f"train_loss/{name}", step_metric="iter_num")
             run.define_metric(f"train_loss_epoch/{name}", step_metric="epoch")
@@ -1456,6 +1497,16 @@ def main():
             }
             with open(backtest_dir / "backtest_result.json", "w") as f:
                 json.dump(result, f, indent=2, sort_keys=True)
+            record_or_warn(append_evaluation_record, run_ckpt_dir, {
+                "kind": "backtest_outer_fold",
+                "fold_id": backtest_fold_id,
+                "labels_read": "outer validation rows of y_train.csv",
+                "test_labels_read": False,
+                "checkpoints_chosen_before_scoring": True,
+                "selectors": {name: {k: res[k] for k in ("checkpoint", "checkpoint_epoch", "env_pcc", "n_rows")}
+                              for name, res in per_selector.items()},
+                "outputs": [str(backtest_dir / "backtest_result.json")],
+            })
             run.summary["backtest/env_pcc"] = primary["env_pcc"]
             run.summary["backtest/checkpoint_epoch"] = primary["checkpoint_epoch"]
             for name, res in per_selector.items():

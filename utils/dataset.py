@@ -389,7 +389,9 @@ class GxE_Dataset(Dataset):
             y_path = data_path + 'y_test.csv'
         else:
             raise ValueError(f"Invalid split='{split}'")
-        
+        # recorded in each run's data_use.json (utils/provenance.py)
+        self.source_files = {"x": x_path, "y": y_path}
+
         ### READ X/Y ###
         # keep cols 'id', 'Env', stored in X_* files
         x_raw = pd.read_csv(x_path)

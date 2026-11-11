@@ -22,6 +22,7 @@ from models.model import *
 from utils.checkpoints import resolve_checkpoint_path
 from utils.loss import macro_env_pearson
 from utils.utils import *
+from utils.provenance import any_split_reads_test_labels, append_evaluation_record, record_or_warn, split_summary
 
 RESULTS_DIR = Path("data/results")
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -591,6 +592,21 @@ def main():
         "env_mse": results["env_mse"],
         "env_pcc_weighted": results["env_pcc_weighted"],
     }]).to_csv(metrics_path, index=False)
+    if args.checkpoint_dir:
+        record = record_or_warn(append_evaluation_record, args.checkpoint_dir, {
+            "kind": "test_2024",
+            "checkpoint_tag": getattr(args, "checkpoint_tag", None),
+            "labels_read": str(Path(DATA_DIR) / "y_test.csv"),
+            "test_labels_read": any_split_reads_test_labels(test_data),
+            "checkpoints_chosen_before_scoring": True,
+            "note": ("The checkpoint was chosen by training's selector. Whether the recipe itself was "
+                     "chosen by comparing 2024 scores is not visible here; see the AGENTS.md data-use table."),
+            "split": split_summary(test_data),
+            "env_pcc": float(results["env_pcc"]),
+            "env_mse": float(results["env_mse"]),
+            "outputs": [str(metrics_path), *map(str, scoreboard_paths.values())],
+        })
+        print(f"[INFO] Data-use record: {record}")
 
     # print results
     print("Pearson Correlation:", results['global_pcc'])
