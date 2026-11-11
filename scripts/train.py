@@ -220,6 +220,12 @@ def main():
     )
     envccc_weight = _get_arg_or_env("envccc_weight", "ENVCCC_WEIGHT", 0.10, float)
     huber_weight = _get_arg_or_env("huber_weight", "HUBER_WEIGHT", 0.02, float)
+    huber_delta = _get_arg_or_env("huber_delta", "HUBER_DELTA", 1.0, float)
+    # no-env / shuffled-env ablation baselines (utils/dataset.apply_env_input_mode)
+    env_input_mode = normalize_env_input_mode(_get_arg_or_env("env_input_mode", "ENV_INPUT_MODE", "real", str))
+    calibration_ramp_zero_at_start = _get_arg_or_env(
+        "calibration_ramp_zero_at_start", "CALIBRATION_RAMP_ZERO_AT_START", False, str2bool
+    )
     debug_probe = _get_arg_or_env("debug_probe", "DEBUG_PROBE", False, str2bool)
     debug_max_steps = _get_arg_or_env("debug_max_steps", "DEBUG_MAX_STEPS", 0, int)
     debug_skip_backward = _get_arg_or_env("debug_skip_backward", "DEBUG_SKIP_BACKWARD", False, str2bool)
@@ -286,6 +292,8 @@ def main():
         backtest_assignments_path=backtest_assignments_path,
         backtest_fold_id=backtest_fold_id,
         inner_holdout_parent1_frac=inner_holdout_parent1_frac,
+        env_input_mode=env_input_mode,
+        env_input_seed=args.seed,
     )
     env_scaler = train_ds.scaler
     y_scalers = train_ds.label_scalers
@@ -323,6 +331,8 @@ def main():
         inner_val_parent1s=train_ds.inner_val_parent1s,
         inner_val_cell="known",
         parent_vocab=parent_vocab,
+        env_input_mode=env_input_mode,
+        env_input_seed=args.seed,
     )
     val_novel_ds = None
     if inner_novel_enabled:
@@ -344,6 +354,8 @@ def main():
             inner_val_parent1s=train_ds.inner_val_parent1s,
             inner_val_cell="novel",
             parent_vocab=parent_vocab,
+            env_input_mode=env_input_mode,
+            env_input_seed=args.seed,
         )
     if is_main(rank) and val_scheme == "backtest":
         print(f"[INFO] Backtest inner train: {json.dumps(train_ds.backtest_info, sort_keys=True, default=str)}")
@@ -439,6 +451,8 @@ def main():
             proxy_disjoint_from_leo=proxy_disjoint_from_leo,
             leo_val_envs=leo_val_envs if proxy_disjoint_from_leo else None,
             parent_vocab=parent_vocab,
+            env_input_mode=env_input_mode,
+            env_input_seed=args.seed,
         )
         proxy_val_sampler = DistributedSampler(proxy_val_ds, shuffle=False)
         proxy_val_loader = DataLoader(
@@ -710,6 +724,9 @@ def main():
                              "calibration_joint_grad_fraction": calibration_joint_grad_fraction,
                              "envccc_weight": envccc_weight,
                              "huber_weight": huber_weight,
+                             "huber_delta": huber_delta,
+                             "calibration_ramp_zero_at_start": calibration_ramp_zero_at_start,
+                             "env_input_mode": env_input_mode,
                              "contrastive_warmup_epochs": contrastive_warmup_epochs,
                              "contrastive_ramp_epochs": contrastive_ramp_epochs,
                              "use_parent_embeddings": use_parent_embeddings,
@@ -726,6 +743,16 @@ def main():
             "run_name": wandb_run_name,
             "args": vars(args),
             "seed": int(args.seed),
+            "recipe": {key: os.environ.get(key) for key in (
+                "PAPER_RECIPE_ID", "RECIPE_FILE", "RECIPE_SOURCE_RUN", "RECIPE_SOURCE_WANDB", "RECIPE_SOURCE_COMMIT")},
+            "env_input_mode": env_input_mode,
+            "calibration": {
+                "mode": calibration_mode,
+                "ramp_zero_at_start": calibration_ramp_zero_at_start,
+                "envccc_weight": envccc_weight,
+                "huber_weight": huber_weight,
+                "huber_delta": huber_delta,
+            },
             "validation": {
                 "scheme": val_scheme,
                 "leo_val_fraction": leo_val_fraction,
@@ -797,7 +824,10 @@ def main():
         if not calibration_enabled or epoch < calibration_start_epoch:
             return 0.0, True, 0.0
         ramp = max(1, int(calibration_ramp_epochs))
-        weight = min(1.0, float(epoch - calibration_start_epoch + 1) / float(ramp))
+        # zero-at-start (08b0ee5 / j4227430): weight 0 at the start epoch, full at start+ramp.
+        # default: 1/ramp at the start epoch, full one epoch earlier.
+        offset = 0 if calibration_ramp_zero_at_start else 1
+        weight = min(1.0, float(epoch - calibration_start_epoch + offset) / float(ramp))
         detach_rank = epoch < calibration_detach_rank_until_epoch
         rank_grad_scale = 0.0 if detach_rank else float(calibration_joint_grad_fraction)
         return weight, detach_rank, rank_grad_scale
@@ -871,6 +901,8 @@ def main():
                 "g_input_type": g_input_type,
                 "env_categorical_mode": env_categorical_mode,
                 "env_cat_embeddings": (env_categorical_mode == "onehot"),
+                "env_input_mode": env_input_mode,
+                "env_input_seed": int(args.seed),
                 "val_scheme": val_scheme,
                 "proxy_tester": proxy_tester if val_scheme == "proxy_same_tester" else None,
                 "proxy_holdout_frac": proxy_holdout_frac if val_scheme == "proxy_same_tester" else None,
@@ -922,6 +954,8 @@ def main():
                 backtest_assignments_path=backtest_assignments_path,
                 backtest_fold_id=backtest_fold_id,
                 parent_vocab=parent_vocab,
+                env_input_mode=env_input_mode,
+                env_input_seed=args.seed,
             )
             if outer_ds.backtest_info["fold_assignments_sha256"] != train_ds.backtest_info["fold_assignments_sha256"]:
                 raise RuntimeError("Outer backtest split was built from different fold assignments than training")
@@ -1067,18 +1101,7 @@ def main():
                     _debug_sync_probe(True, rank, "rank_pred", rank_pred)
                     _debug_sync_probe(True, rank, "total_pred", total_pred)
                 loss_total, loss_parts = loss_function(rank_pred, y_true, env_id=env_id)
-                if calibration_enabled and cal_weight > 0.0:
-                    if envccc_weight:
-                        cal_envccc = envwise_ccc(total_pred, y_true, env_id=env_id)
-                        loss_total = loss_total + cal_weight * float(envccc_weight) * cal_envccc
-                        loss_parts["cal_envccc"] = float(cal_envccc.detach().item())
-                        loss_parts["cal_envccc_weight_eff"] = cal_weight * float(envccc_weight)
-                    if huber_weight:
-                        cal_huber = F.smooth_l1_loss(total_pred, y_true)
-                        loss_total = loss_total + cal_weight * float(huber_weight) * cal_huber
-                        loss_parts["cal_huber"] = float(cal_huber.detach().item())
-                        loss_parts["cal_huber_weight_eff"] = cal_weight * float(huber_weight)
-                
+
                 # Add contrastive loss if enabled (with warmup).
                 if use_g_contrastive or use_e_contrastive:
                     if epoch_num >= contrastive_warmup_epochs:
@@ -1123,7 +1146,22 @@ def main():
                             loss_parts["contrastive_e"] = 0.0
                             loss_parts["contrastive_weight_eff_e"] = 0.0
                         loss_parts["contrastive"] = 0.0
-                
+
+                # Calibration terms go after the contrastive term, as at 08b0ee5 (j4227430), so
+                # the frozen recipe sums its loss in the same order.
+                if calibration_enabled and cal_weight > 0.0:
+                    if envccc_weight:
+                        cal_envccc = envwise_ccc(total_pred, y_true, env_id=env_id)
+                        loss_total = loss_total + cal_weight * float(envccc_weight) * cal_envccc
+                        loss_parts["cal_envccc"] = float(cal_envccc.detach().item())
+                        loss_parts["cal_envccc_weight_eff"] = cal_weight * float(envccc_weight)
+                    if huber_weight:
+                        cal_huber = F.huber_loss(total_pred.float(), y_true.float(), reduction="mean",
+                                                 delta=float(huber_delta))
+                        loss_total = loss_total + cal_weight * float(huber_weight) * cal_huber
+                        loss_parts["cal_huber"] = float(cal_huber.detach().item())
+                        loss_parts["cal_huber_weight_eff"] = cal_weight * float(huber_weight)
+
                 moe_aux_loss = getattr(model.module, "moe_aux_loss", None)
                 if moe_aux_loss is not None:
                     # Don't detach - gradients need to flow to gate network for load balancing
