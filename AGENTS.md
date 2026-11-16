@@ -249,14 +249,15 @@ and how to know it is done.
      - Launcher `paper_2024.slurm` (array task id = seed; `RUN_EVAL=False` for
        training only).
    - **Next:**
-     1. The pre-registered GPU equivalence run:
+     1. **Met 2026-11-16** (max Δ 0.00047, same best epoch 158; Decision Log). The
+        pre-registered GPU equivalence run was:
         `sbatch --array=1 --export=ALL,RUN_EVAL=False paper_2024.slurm`, then
         `python scripts/compare_val_curves.py --run-id-file logs/run_ids/wandb_run_id_<job>_1.txt`.
         Bar: max |Δ val PCC| ≤ 1e-3 over epochs 0–149.
-     2. If met: pre-register the 5-seed headline (metric: 2024 macro env-PCC seed
-        mean with env × seed interval; new/known subsets; env-MSE against the site
-        mean). Then `sbatch paper_2024.slurm`, and score with the command in its header.
-     3. If not met: no 2024 runs until the loop difference is found.
+     2. Next: pre-register the 5-seed headline (metric: 2024 macro env-PCC seed mean
+        with env × seed interval; new/known subsets; env-MSE against the site mean).
+        Run `scripts/freeze_evaluation_split.py --verify`, then `sbatch paper_2024.slurm`,
+        and score with the command in its header.
 7. **Ablation sweep launcher** (C5). Run the frozen recipe with one change each,
    3 seeds, on 2024 *and* the cohort folds:
    - env zero, env shuffle;
@@ -360,15 +361,20 @@ and how to know it is done.
 
 ---
 
-## 6. Data-use disclosure (fill in for the paper)
+## 6. Data-use disclosure (frozen 2026-11-16)
 
-| Stage | Data | 2024 labels used? | Source of truth |
-|---|---|---|---|
-| Training | 2014–2023 rows minus LEO environments (15%, chosen by `SEED`) | no | `data_use.json` → `training.splits` |
-| Validation / checkpoint selection | LEO environments; backtests: inner LEO and novel cells | no | `training.selection` |
-| Recipe / model comparison, Feb–Nov 2026 | many configs were scored on 2024 and compared | **yes** | wandb `gxe-transformer`, Decision Log |
-| Test-structure diagnostics (2026-11-04) | 2024 yields, post hoc | **yes** | Decision Log 2026-11-04 |
-| Final reporting | frozen recipe, 5 seeds (item 5) | yes, once | `evaluations[]` + `paper_eval/` |
+The evaluation split is frozen. [`docs/EVALUATION_SPLIT.md`](docs/EVALUATION_SPLIT.md) is
+the record of what serves training, validation, checkpoint selection, model comparison
+and final reporting, and of every use of the 2024 labels.
+[`configs/evaluation_split_v1.json`](configs/evaluation_split_v1.json) is the
+machine-readable manifest.
 
-The third row is why the 2024 result is retrospective, not an untouched test.
-The paper must say so (C1, C2).
+- **Before any paper run:** `python scripts/freeze_evaluation_split.py --verify` must
+  print VERIFIED.
+- **Nothing is chosen on 2024 from the freeze on.** 2024 scores are reported, never used
+  to pick a recipe, epoch, or weight.
+- **The two disclosures the paper needs** (C1, C2):
+  - 385 of the project's 450 wandb runs were scored on 2024 during development, and the
+    frozen recipe ranks 2nd of them. So 2024 is a retrospective benchmark, not an
+    untouched test.
+  - Competition teams had three submissions.

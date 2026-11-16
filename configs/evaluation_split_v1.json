@@ -1,0 +1,395 @@
+{
+  "benchmark_2024": {
+    "competition_template": {
+      "envs": 23,
+      "rows": 10057,
+      "sha256": "80969670ef0f61c16d3dcaa1c410b1f1c628a2d0ca3ad21d444236e7ce8c4178"
+    },
+    "env_list": [
+      "DEH1_2024",
+      "GAH1_2024",
+      "GAH2_2024",
+      "IAH2_2024",
+      "IAH4_2024",
+      "ILH1_2024",
+      "INH1_2024",
+      "MIH1_2024",
+      "MNH1_2024",
+      "MOH1_2024",
+      "NCH1_2024",
+      "NEH1_2024",
+      "NEH2_2024",
+      "NEH3_2024",
+      "NYH2_2024",
+      "NYH3_2024",
+      "OHH1_2024",
+      "ONH3_2024",
+      "TXH1_2024",
+      "WIH1_2024",
+      "WIH2_2024",
+      "WIH3_2024"
+    ],
+    "envs": 22,
+    "equals_released_observations": true,
+    "hybrids": 1063,
+    "known_hybrid_rows": 1172,
+    "new_hybrid_rows": 8314,
+    "released_observations": {
+      "rows": 9486,
+      "sha256": "8bd354c44bce50abd09a9839272112fdb34bdb96ec6e37ae644eda916aeeabcc"
+    },
+    "rows": 9486,
+    "template_rows_without_released_yield": {
+      "DEH1_2024": 3,
+      "GAH1_2024": 1,
+      "IAH2_2024": 7,
+      "IAH4_2024": 2,
+      "INH1_2024": 102,
+      "MIH1_2024": 11,
+      "MNH1_2024": 5,
+      "MOH1_2024": 7,
+      "NCH1_2024": 41,
+      "OHH1_2024": 1,
+      "SCH1_2024": 385,
+      "TXH1_2024": 2,
+      "WIH2_2024": 2,
+      "WIH3_2024": 2
+    },
+    "tester_rows": {
+      "LH287": 3716,
+      "PHP02": 5119,
+      "other": 651
+    }
+  },
+  "data": {
+    "dir": "data/maize_data_2014-2023_vs_2024_v2",
+    "files": {
+      "X_test": {
+        "rows": 9486,
+        "sha256": "4c58ecefdc2eee3c51b16da95c9f7c5a42bf0a60235a57d415161c753b2d34f0"
+      },
+      "X_train": {
+        "rows": 143050,
+        "sha256": "e94c70cf57b83ba097272934455a87a803a1ebfccdaf43896c94fd93c38d7365"
+      },
+      "y_test": {
+        "rows": 9486,
+        "sha256": "e001b6ee4f39f775220113f0698e264d4d125f99ea9790347ab293ad530623d1"
+      },
+      "y_train": {
+        "rows": 143050,
+        "sha256": "a5028236216d64ecbd5cb64a831b6c8f7e3828a3af316c1ad98de6d859cae2dc"
+      }
+    },
+    "train": {
+      "envs": 238,
+      "hybrids": 4933,
+      "rows": 143050,
+      "years": [
+        2014,
+        2023
+      ]
+    }
+  },
+  "folds": {
+    "cohort_cv00": {
+      "assignments": "data/results/cohort_cv00/v1/assignments.csv.gz",
+      "folds": {
+        "cohort_2014_2015": {
+          "train_rows": 122639,
+          "validation_envs": 42,
+          "validation_rows": 16541
+        },
+        "cohort_2016_2017": {
+          "train_rows": 120952,
+          "validation_envs": 47,
+          "validation_rows": 13588
+        },
+        "cohort_2018_2019": {
+          "train_rows": 106558,
+          "validation_envs": 52,
+          "validation_rows": 32761
+        },
+        "cohort_2020_2021": {
+          "train_rows": 112339,
+          "validation_envs": 43,
+          "validation_rows": 25618
+        },
+        "cohort_2022_2023": {
+          "train_rows": 109712,
+          "validation_envs": 49,
+          "validation_rows": 28990
+        }
+      },
+      "sha256": "9650ac8f407e3b93415ccc7e44e7e0c49bb972cd7aad47ef334b5c5329151868"
+    },
+    "known_tester_cv00": {
+      "assignments": "data/results/known_tester_cv00/v1/assignments.csv.gz",
+      "folds": {
+        "year_2014": {
+          "train_rows": 133377,
+          "validation_envs": 11,
+          "validation_rows": 1027
+        },
+        "year_2015": {
+          "train_rows": 132312,
+          "validation_envs": 22,
+          "validation_rows": 2331
+        },
+        "year_2016": {
+          "train_rows": 131497,
+          "validation_envs": 10,
+          "validation_rows": 668
+        },
+        "year_2019": {
+          "train_rows": 125413,
+          "validation_envs": 24,
+          "validation_rows": 3480
+        }
+      },
+      "sha256": "e46bf35de01864cdc6948abc43c968e4ef762769b107a2c684a367ff8baf118e"
+    }
+  },
+  "frozen_utc": "2026-11-16T18:37:29+00:00",
+  "git": {
+    "branch": "cv00-cohort",
+    "commit": "5f123442db57316f29c8e453aad566b5e1f344df",
+    "dirty": false,
+    "dirty_files": null
+  },
+  "leo": {
+    "fraction": 0.15,
+    "per_seed": {
+      "1": {
+        "n_train_envs": 203,
+        "n_train_rows": 119003,
+        "n_val_envs": 35,
+        "n_val_rows": 24047,
+        "val_envs": [
+          "ARH1_2018",
+          "COH1_2017",
+          "DEH1_2018",
+          "DEH1_2020",
+          "GAH1_2022",
+          "IAH2_2017",
+          "IAH3_2014",
+          "IAH4_2018",
+          "IAH4_2019",
+          "IAH4_2021",
+          "IAH4_2022",
+          "ILH1_2014",
+          "ILH1_2019",
+          "KSH1_2016",
+          "MIH1_2017",
+          "MIH1_2021",
+          "MIH1_2022",
+          "MOH1_2015",
+          "MOH2_2015",
+          "NEH1_2015",
+          "NEH1_2016",
+          "NEH2_2015",
+          "NEH2_2018",
+          "NEH2_2022",
+          "NYH2_2016",
+          "NYH2_2018",
+          "NYH3_2023",
+          "NYS1_2021",
+          "OHH1_2020",
+          "OHH1_2023",
+          "TXH2_2021",
+          "WIH1_2014",
+          "WIH2_2021",
+          "WIH3_2021",
+          "WIH3_2023"
+        ]
+      },
+      "2": {
+        "n_train_envs": 203,
+        "n_train_rows": 124399,
+        "n_val_envs": 35,
+        "n_val_rows": 18651,
+        "val_envs": [
+          "DEH1_2016",
+          "GAH1_2017",
+          "GAH1_2023",
+          "IAH1_2015",
+          "IAH2_2017",
+          "IAH2_2018",
+          "IAH2_2022",
+          "ILH1_2019",
+          "ILH1_2021",
+          "ILH1_2023",
+          "INH1_2016",
+          "INH1_2018",
+          "INH1_2023",
+          "MIH1_2016",
+          "MIH1_2018",
+          "MNH1_2020",
+          "MOH1_2019",
+          "MOH1_2_2020",
+          "NCH1_2019",
+          "NEH1_2014",
+          "NEH1_2021",
+          "NEH3_2023",
+          "NYH1_2015",
+          "NYH1_2016",
+          "NYH3_2023",
+          "NYS1_2020",
+          "OHH1_2016",
+          "SCH1_2020",
+          "TXH1-Late_2017",
+          "TXH1_2016",
+          "TXH1_2022",
+          "TXH3_2022",
+          "WIH1_2014",
+          "WIH1_2015",
+          "WIH2_2023"
+        ]
+      },
+      "3": {
+        "n_train_envs": 203,
+        "n_train_rows": 122053,
+        "n_val_envs": 35,
+        "n_val_rows": 20997,
+        "val_envs": [
+          "DEH1_2015",
+          "DEH1_2017",
+          "GAH1_2019",
+          "GAH1_2021",
+          "GAH2_2018",
+          "IAH2_2021",
+          "IAH3_2017",
+          "IAH3_2018",
+          "IAH4_2016",
+          "ILH1_2014",
+          "ILH1_2019",
+          "INH1_2014",
+          "INH1_2015",
+          "INH1_2018",
+          "INH1_2021",
+          "MNH1_2017",
+          "MOH1_1_2018",
+          "MOH2_2023",
+          "NCH1_2018",
+          "NEH2_2022",
+          "NEH4_2016",
+          "NYH1_2015",
+          "NYH2_2020",
+          "NYH2_2021",
+          "NYH3_2015",
+          "NYH3_2020",
+          "OHH1_2015",
+          "SCH1_2019",
+          "TXH1_2014",
+          "TXH1_2019",
+          "TXH2_2021",
+          "WIH1_2015",
+          "WIH2_2017",
+          "WIH2_2021",
+          "WIH3_2020"
+        ]
+      },
+      "4": {
+        "n_train_envs": 203,
+        "n_train_rows": 120205,
+        "n_val_envs": 35,
+        "n_val_rows": 22845,
+        "val_envs": [
+          "IAH3_2016",
+          "IAH3_2022",
+          "IAH3_2023",
+          "IAH4_2018",
+          "IAH4_2019",
+          "IAH4_2022",
+          "ILH1_2023",
+          "INH1_2018",
+          "INH1_2022",
+          "MIH1_2017",
+          "MIH1_2021",
+          "MOH1_2019",
+          "MOH1_2023",
+          "MOH1_2_2020",
+          "NEH1_2021",
+          "NEH2_2014",
+          "NEH2_2019",
+          "NEH3_2015",
+          "NEH3_2023",
+          "NYH1_2017",
+          "NYH1_2018",
+          "NYH2_2022",
+          "NYH3_2022",
+          "NYH3_2023",
+          "OHH1_2016",
+          "OHH1_2018",
+          "OHH1_2022",
+          "SDH1_2015",
+          "TXH1-Late_2017",
+          "TXH1_2014",
+          "TXH1_2019",
+          "TXH1_2021",
+          "TXH2_2019",
+          "TXH2_2021",
+          "WIH2_2023"
+        ]
+      },
+      "5": {
+        "n_train_envs": 203,
+        "n_train_rows": 123377,
+        "n_val_envs": 35,
+        "n_val_rows": 19673,
+        "val_envs": [
+          "ARH1_2016",
+          "ARH1_2017",
+          "DEH1_2014",
+          "GAH1_2018",
+          "GAH1_2021",
+          "IAH1c_2014",
+          "IAH2_2021",
+          "IAH4_2021",
+          "ILH1_2018",
+          "INH1_2019",
+          "MIH1_2016",
+          "MIH1_2018",
+          "MNH1_2014",
+          "MNH1_2015",
+          "MNH1_2020",
+          "MNH1_2023",
+          "MOH1_2014",
+          "MOH1_2015",
+          "MOH2_2014",
+          "MOH2_2022",
+          "NCH1_2023",
+          "NEH1_2020",
+          "NEH4_2015",
+          "NYH2_2016",
+          "NYH3_2017",
+          "NYH3_2018",
+          "NYH3_2019",
+          "NYH3_2023",
+          "OHH1_2016",
+          "TXH2_2019",
+          "TXH2_2022",
+          "WIH1_2022",
+          "WIH2_2015",
+          "WIH2_2017",
+          "WIH3_2021"
+        ]
+      }
+    },
+    "seeds": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ]
+  },
+  "protocol": {
+    "checkpoint_selection": "best_leo.pt = the epoch with the highest LEO macro env-PCC of the rank prediction (eps 1e-8), ties broken by lower validation loss; early stop after 200 epochs without improvement; at most 3000 epochs. No 2024 data.",
+    "final_reporting": "2024 macro env-PCC and env-MSE on the 9,486 benchmark rows (22 environments), by scripts/score_predictions.py: undefined environments score r = 0, environment x seed bootstrap (10,000 draws, 95%), subsets all / new hybrids / known hybrids, paired differences against the reference baselines. Headline = paper_recipe_v1, seeds 1-5, scored once.",
+    "model_comparison": "From the freeze on, no recipe, hyperparameter, epoch or ensemble weight is chosen on 2024. Comparisons that inform choices use the LEO validation split or the CV folds below. Comparisons on 2024 are reported, never used to choose.",
+    "training": "All 2014-2023 rows of X_train/y_train except the seed's LEO validation environments. Env features are standardized with a scaler fit on the training rows only. The 2024 features (markers, env covariates) are model inputs at prediction time only.",
+    "validation": "Leave-environment-out: 15% of the 238 pre-2024 environments (35), drawn by utils.dataset.compute_leo_val_envs with seed = run seed, held out of fitting entirely."
+  },
+  "schema": "evaluation-split/v1"
+}

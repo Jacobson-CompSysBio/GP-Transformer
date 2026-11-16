@@ -538,6 +538,25 @@ Actions:      Met -> the recipe is reproduced on this branch; pre-register and l
               (paper_2024.slurm, seeds 1-5). Not met -> do not run 2024; bisect the loop (the CPU check
               already rules out data, model, init, losses and sampler), fix, and re-run this check. A best
               epoch different from 158 is reported but is not by itself a failure.
+Outcome:      (2026-11-16; job 5904681_1, 57 min, wandb v4krz9xj, commit 5f12344 clean.) BAR MET.
+              Max |diff| over epochs 0-149 = 0.00047 (first exceeds 1e-4 at epoch 16); epoch-0 diff 2e-6;
+              epochs 150-359 max 0.00053. Same best epoch 158 (0.317960 vs 0.317932) and same stop epoch
+              359. Per-epoch comparison: data/results/recipe_fingerprint/j4227430_v1/gpu_equivalence_5904681_1.csv.
+Decision:     KEEP. This branch reproduces j4227430's training. Next: pre-register and launch the 5-seed
+              headline.
+
+### 2026-11-16 — Evaluation split frozen (v1)  [DONE]
+Class:        measurement (paper disclosure; comps C1/C2)
+Built:        scripts/freeze_evaluation_split.py -> configs/evaluation_split_v1.json (file hashes, LEO
+              environments and counts for seeds 1-5, 2024 benchmark composition, fold hashes, protocol);
+              docs/EVALUATION_SPLIT.md (roles and the ledger of every 2024-label use);
+              scripts/list_2024_scored_runs.py -> data/results/evaluation_split_v1/wandb_runs_with_2024_scores.csv.
+Facts:        The 9,486 benchmark rows equal the organizers' released observations; the 571 template rows
+              without a released yield (all of SCH1_2024 plus 186 across 13 envs) were withheld by them, not
+              filtered here. 385 of 450 wandb runs logged a 2024 score (2025-10-09 to 2026-10-27); j4227430
+              ranks 2nd of 385 (median 0.339). Seed-1 LEO envs and counts match GPU run 5904681_1.
+Rule:         From now on nothing is chosen on 2024. `freeze_evaluation_split.py --verify` must pass before
+              any paper run.
 
 ---
 
