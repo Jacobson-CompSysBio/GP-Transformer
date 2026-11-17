@@ -558,6 +558,26 @@ Facts:        The 9,486 benchmark rows equal the organizers' released observatio
 Rule:         From now on nothing is chosen on 2024. `freeze_evaluation_split.py --verify` must pass before
               any paper run.
 
+### 2026-11-16 — Headline: frozen recipe on 2024, seeds 1-5  [PRE-REGISTERED]
+Class:        final reporting (comps C3)
+Run:          sbatch paper_2024.slurm (configs/paper_recipe_v1.env = j4227430's recipe; array tasks 1-5 =
+              seeds 1-5; each trains, selects best_leo.pt on LEO, then scores 2024 once). Split verified
+              against configs/evaluation_split_v1.json before submission.
+Metric:       scripts/score_predictions.py on the 9,486 benchmark rows (22 envs): macro env-PCC seed mean
+              with an env x seed 95% bootstrap interval (10,000 draws; undefined r = 0), seed SD and per-seed
+              values; subsets all / new hybrids / known hybrids; env-MSE against site mean (8.92) and oracle
+              env mean (3.38); paired differences vs ridge + het, het-only, tester-only, ridge, ORNL GBLUP,
+              iRF and their ensemble, and the K_G+K_E kernel.
+Reporting:    The result is reported whatever it is. Nothing is re-run, re-tuned or dropped because of a 2024
+              score. A seed that fails for infrastructure reasons (node fault, NCCL timeout, walltime) is
+              rerun with the same seed; that is decided from logs, before its 2024 score is looked at. If a
+              seed cannot be completed, the headline states n_seeds.
+Expectation:  stated before any result. j4227430 (seed 1, 0.42321) ranked 2nd of 385 scored runs, so the
+              seed mean is expected to come in below it. Seed 1 here retraces j4227430 (validation curve
+              within 0.00047), so its 2024 score also checks that the reported number reproduces.
+Rank:         The retrospective position is computed from the seed mean and interval against
+              docs/g2f_2024_official_ranking.csv, labelled retrospective, with the three-submission caveat.
+
 ---
 
 ## 5. Code appendix (reference skeletons — adapt to live `config`/signatures)
