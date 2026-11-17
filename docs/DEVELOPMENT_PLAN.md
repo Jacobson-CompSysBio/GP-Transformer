@@ -577,6 +577,20 @@ Expectation:  stated before any result. j4227430 (seed 1, 0.42321) ranked 2nd of
               within 0.00047), so its 2024 score also checks that the reported number reproduces.
 Rank:         The retrospective position is computed from the seed mean and interval against
               docs/g2f_2024_official_ranking.csv, labelled retrospective, with the three-submission caveat.
+Run log:      (2026-11-16, written from the training logs before any 2024 score was opened.)
+              Job 5935151: all five tasks passed scripts/check_run_against_split.py (commit 2f01a98 clean,
+              frozen LEO envs and row counts, y_test unread). No NaN, NCCL, OOM or traceback in any log.
+              - Seeds 1 and 3 early-stopped and were evaluated: seed 1 best epoch 151 (LEO 0.31790,
+                stopped 351; j4227430 picked 158 at 0.31793, a near-tie decided by GPU nondeterminism),
+                seed 3 best epoch 357 (0.32286, stopped 557). Their 2024 files exist and stay unopened
+                until all five seeds are in.
+              - Seeds 2, 4 and 5 hit the 2 h walltime while still improving (best epochs 758, 725, 761 at
+                ~117 min; ~9.2 s/epoch). Infrastructure failure under the rule above: rerun with the same
+                seed. Their partial runs never reached evaluation, so no 2024 score exists for them.
+              - 4-node jobs on the batch partition are capped at 2 h, and the node count is part of the
+                recipe (global batch 8192), so paper_2024.slurm now asks for the extended partition with
+                10 h (3000 epochs worst case is ~7.7 h). Extended runs one job per user at a time, so the
+                three reruns go one after another. Nothing else in the launcher or recipe changed.
 
 ---
 

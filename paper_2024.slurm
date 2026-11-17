@@ -2,8 +2,8 @@
 #SBATCH -A SYB114
 #SBATCH -J paper-2024
 #SBATCH -N 4
-#SBATCH -t 02:00:00
-#SBATCH -p batch
+#SBATCH -t 10:00:00
+#SBATCH -p extended
 #SBATCH --array=1-5
 #SBATCH -o logs/%x-%A_%a.out
 #SBATCH -e logs/%x-%A_%a.err
@@ -11,6 +11,9 @@
 
 # Chapter 3 frozen recipe (configs/paper_recipe_v1.env = j4227430), one seed per array task.
 # The array task id is the seed; seed also picks the LEO validation environments.
+# Partition: 4-node batch jobs are capped at 2 h, but the recipe can train up to 3000 epochs
+# (~7.7 h at ~9.2 s/epoch; seeds 2/4/5 of job 5935151 were still improving at ~760 epochs).
+# extended allows 4 nodes for longer but runs one job per user at a time.
 #
 #   Headline (pre-register in docs/DEVELOPMENT_PLAN.md first):
 #     sbatch paper_2024.slurm
