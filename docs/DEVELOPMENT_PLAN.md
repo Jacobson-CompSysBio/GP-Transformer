@@ -609,6 +609,91 @@ heterozygosity as a ranking reference and the site mean for MSE. This is a
 retrospective development comparison of the contribution of environmental
 inputs to ranking and calibration. Report all completed seeds.
 
+Submitted to `extended` on 2026-12-08 as Slurm arrays `6119749` (real) and
+`6119752` (zero), seeds 1–3, four nodes and ten hours per task. The frozen
+split verified before submission. The source commit and applied patch at
+submission are in `logs/2024-env-ablation-aligned-20261208/`.
+
+Run log:      (2026-12-09, from the training logs before any 2024 score was opened.) All six tasks
+              completed with no NaN, NCCL, OOM or traceback lines. Seeds 1 and 3 early-stopped (best
+              epoch real 300 / 718, zero 227 / 1415). Seed 2 reached the 3000-epoch cap in both arms
+              (best epoch 2972 / 2997) within walltime. LEO macro PCC at the selected checkpoint,
+              real / zero: 0.324 / 0.324, 0.371 / 0.364, 0.328 / 0.336.
+Outcome:      (2026-12-09; scripts/score_predictions.py with seed pairing, align-val working tree ->
+              data/results/paper_eval/env_ablation_aligned_v1.) 3 of 3 seeds per arm.
+              2024 macro env-PCC, seed mean [env x seed 95% interval], real vs zero:
+                all     0.368 [0.320, 0.415] vs 0.374 [0.322, 0.427]
+                new     0.284 vs 0.291        known   0.597 vs 0.605
+              Real - zero, seeds matched: all -0.006 [-0.016, +0.005], per seed -0.014 / -0.002 /
+              -0.004, real better in 11/22 envs; new -0.006 [-0.020, +0.007]; known -0.008 [-0.023,
+              +0.008]. Ridge + het: 0.324 all, 0.260 new, 0.474 known.
+              Env-MSE: real 12.31, zero 10.99; grand mean 10.88, site mean 8.92, oracle env mean 3.38.
+              Real - zero +1.32 (per seed +0.49 / +2.04 / +1.44). LEO env-MSE at the selected
+              checkpoint shows no environmental benefit either (real / zero 14.3 / 13.7, 10.2 / 10.6,
+              10.4 / 9.8).
+              Read: environmental inputs add nothing to within-environment ranking, on 2024 or on LEO,
+              and they make 2024 environment means worse than a constant prediction.
+Diagnostics:  (post hoc; 2024 yields; no model selected; EVALUATION_SPLIT.md §4 row 10.)
+              1. The rank output is additive in hybrid and environment. A two-way additive fit to each
+                 real-arm RankPred leaves 3e-6 (s1) and 5e-6 (s3) of the within-env variance as hybrid x
+                 env interaction. s2 (3000 epochs) leaves 6.5%, and removing it moves s2's score
+                 0.367 -> 0.369. Zero-arm predictions are one value per hybrid by construction. With or
+                 without environmental inputs, the model ranks hybrids with a per-hybrid genetic score.
+              2. LEO validation measures only known-hybrid ranking: 99.8-99.9% of each seed's LEO
+                 hybrid x env pairs have the hybrid in training, against 12.4% in 2024.
+              3. The seed sets the 2024 score, and only through new hybrids. Known-hybrid PCC is
+                 0.590-0.613 for every seed and arm. New-hybrid PCC is 0.33-0.35 / 0.29 / 0.23 for
+                 seeds 1 / 2 / 3 in both arms. Within env, same-seed real and zero predictions
+                 correlate 0.97-0.98 (s1, s3; 0.89 for s2), against about 0.8 across seeds. The seed
+                 fixes the LEO environments (and so the training data), the initialization and the
+                 batch order. These runs cannot separate the three (train.py passes leo_seed=args.seed).
+              4. Better seeds track het more and also carry more signal beyond it. On 2024 new hybrids,
+                 corr(prediction, het) is 0.72 / 0.58-0.66 / 0.60 for seeds 1 / 2 / 3, and the
+                 het-residualized PCC is 0.21-0.24 / 0.16-0.17 / 0.10.
+              5. The scorer's paired difference drew each model's seeds independently, which put the
+                 real - zero interval at [-0.066, +0.051]. Matching seeds narrows it to
+                 [-0.016, +0.005].
+Decision +    1. This result is provisional. LEO chose its checkpoints, and LEO scores known-hybrid
+  rationale:     ranking, where the seeds agree. It does not see new-hybrid ranking, which is where
+                 the 2024 spread lies. The environmental-input ablation is the result the paper will
+                 use, so it is re-run (same arms, matched seeds) once validation and 2024 are aligned.
+                 The re-run uses the checkpoint rule that comes out of that alignment.
+              2. Development comparisons pair seeds. Each configuration runs on the same seeds as its
+                 comparator and is scored with seed_pairing = matched. score_predictions.py on
+                 align-val now matches seeds by run name and reports per-seed differences; it warns
+                 when two multi-seed models cannot be matched. Seed-to-seed spread (SD 0.04 on 2024,
+                 0.05-0.06 on new hybrids) is reported with every mean and treated as a quantity to
+                 explain, not noise to average away.
+
+### 2026-12-09 — Genotype holdouts vs 2024: review of past attempts  [REVIEW; no new runs]
+Why:          The 12-08 ablation shows the model ranks with a per-hybrid score, while LEO holds out
+              only environments. That points toward holding out genotypes, which has been tried
+              several times. Every attempt in the logs failed to track 2024:
+              - LYGO parent1 + year holdouts for 2019 / 2020 / 2022 (selector audit, jobs 4950736-38,
+                2024 scored every 50 epochs): Spearman(LYGO val, 2024) over epochs was +0.23 / -0.60 /
+                -0.10. LYGO 2020 and 2022 fell during training (0.049 -> 0.030, 0.155 -> 0.042), while
+                2024 held or rose (0.287 -> 0.295, 0.289 -> 0.320).
+              - Cohort CV00, new hybrids in held-out two-year cohorts (2026-10-28 to 11-03): it ranks
+                transformer vs ridge opposite to 2024. On the cohorts ridge leads, 0.126 vs 0.113; on
+                2024 new hybrids the transformer leads, 0.29-0.35 vs 0.056.
+              - Novel inner cell, whole parent1 groups held out inside each fold (2026-10-29 entry):
+                the selector gate failed all three bars. The cell kept rising (0.206 -> 0.242) while
+                outer new-cross accuracy fell.
+              - Known-tester single-year folds, new hybrids whose tester has >= 1,000 training rows
+                (2026-11-03 entry): transformer 0.086 vs ridge 0.140, again the opposite of 2024.
+              - PHP02 same-tester proxy and hybval runs (March 2026): 5 runs scored on 2024
+                (0.346-0.412), but no tracking test was recorded.
+              Common pattern:
+              - Held-out historical new hybrids mostly score 0.03-0.15 (LYGO 2019 is the exception,
+                at 0.31), and in most folds they peak early in training.
+              - 2024 new hybrids score 0.23-0.35, and het alone scores 0.24 on them, against about
+                0.10 on the folds.
+              - 2024's within-env het SD (0.034) exceeds that of every year from 2016 to 2023
+                (0.018-0.023).
+Conclusion:   Holdouts defined by name (parent1, tester, cohort, year) do not reproduce what drives
+              2024 new-hybrid ranking, so alignment needs a different approach. That question is
+              open. The environmental-input ablation waits for it (12-08 entry, decision 1).
+
 ---
 
 ## 5. Code appendix (reference skeletons — adapt to live `config`/signatures)

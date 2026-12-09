@@ -90,6 +90,7 @@ afterwards. Every row below happened after the release, except the first.
 | 7 | 2026-11-11 | Reference baselines and re-scoring of every saved 2024 prediction with the shared scorer (`reference_baselines/v1`, `paper_eval/2024_existing_v1`) | Scoring; the oracle env-mean baseline uses 2024 yields directly as its prediction (an MSE floor, labelled as such) |
 | 8 | 2026-11-11 | **Recipe freeze:** j4227430's recipe chosen as the paper's frozen recipe | Chosen knowing its 2024 score (row 2) |
 | 9 | planned | Final reporting: paper_recipe_v1 seeds 1–5; no-env, shuffled-env, and late-fusion arms | Scored once each with the shared scorer; reported, not used for choices |
+| 10 | 2026-12-09 | Environmental-input ablation with aligned scoring (jobs 6119749 real, 6119752 zero; seeds 1–3), scored to `paper_eval/env_ablation_aligned_v1`; post hoc diagnostics on the same predictions (additive hybrid + env decomposition, new/known PCC by seed, het tracking) | Development use. No model or checkpoint chosen. Decided from it: the ablation is provisional and is re-run after validation is aligned; development comparisons pair seeds (DEVELOPMENT_PLAN.md, 2026-12-08 entry) |
 
 Not label uses, but 2024 data all the same:
 - 2024 markers and environmental covariates are model inputs at prediction time.
