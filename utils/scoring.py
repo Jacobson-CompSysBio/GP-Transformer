@@ -2,7 +2,8 @@
 
 The G2F metric is macro env-PCC: the Pearson correlation between observed and
 predicted yield within each environment, averaged uniformly over environments.
-Env-MSE is the uniform average of per-environment mean squared error.
+Plot replicates are averaged to one yield pair per environment and hybrid before
+scoring. Env-MSE averages each environment's mean squared error equally.
 
 Undefined environments. r is undefined when the predictions (or the yields) are
 constant within an environment: a tester-only model in an environment grown with
@@ -42,30 +43,46 @@ ACTUAL_COLUMN_CANDIDATES = ("Actual", "y_true", "actual")
 # per-environment metrics
 # ---------------------------------------------------------------------------
 
-def _is_constant(values: np.ndarray) -> bool:
-    return bool(np.allclose(values, values[0]))
-
-
 def safe_pcc(actual: np.ndarray, pred: np.ndarray) -> float:
     """Pearson r, or NaN when fewer than two rows or either side is constant."""
     actual = np.asarray(actual, dtype=float)
     pred = np.asarray(pred, dtype=float)
-    if len(actual) < 2 or _is_constant(actual) or _is_constant(pred):
+    if len(actual) < 2 or np.all(actual == actual[0]) or np.all(pred == pred[0]):
         return float("nan")
     return float(np.corrcoef(actual, pred)[0, 1])
 
 
 def per_env_table(frame: pd.DataFrame, *, rank_only: bool = False) -> pd.DataFrame:
-    """One row per environment: n, pcc (NaN if undefined), mse (NaN if rank_only)."""
+    """Return the number of scored pairs, Pearson r, and MSE per environment."""
+    return _per_env_table(scoring_pairs(frame), rank_only=rank_only)
+
+
+def scoring_pairs(frame: pd.DataFrame) -> pd.DataFrame:
+    """Average plot replicates when hybrid IDs are available."""
     missing = {"Env", "Actual", "Pred"} - set(frame.columns)
     if missing:
         raise ValueError(f"predictions are missing columns {sorted(missing)}")
-    actual = pd.to_numeric(frame["Actual"], errors="coerce").to_numpy(dtype=float)
-    pred = pd.to_numeric(frame["Pred"], errors="coerce").to_numpy(dtype=float)
-    if not (np.isfinite(actual).all() and np.isfinite(pred).all()):
+    keys = ["Env", "Hybrid"] if "Hybrid" in frame else ["Env"]
+    pairs = frame.loc[:, [*keys, "Actual", "Pred"]].copy()
+    if pairs[keys].isna().any().any():
+        raise ValueError("scoring keys must be present on every row")
+    for column in ("Actual", "Pred"):
+        pairs[column] = pd.to_numeric(pairs[column], errors="coerce").astype(float)
+    if not np.isfinite(pairs[["Actual", "Pred"]].to_numpy()).all():
         raise ValueError("predictions must have finite Actual and Pred on every row")
+    if "Hybrid" in pairs and pairs.duplicated(keys).any():
+        groups = pairs.groupby(keys, sort=False, observed=True)[["Actual", "Pred"]]
+        minimum = groups.min()
+        # Averaging different numbers of identical values can round differently.
+        pairs = groups.mean().where(minimum.ne(groups.max()), minimum).reset_index()
+    return pairs
+
+
+def _per_env_table(pairs: pd.DataFrame, *, rank_only: bool = False) -> pd.DataFrame:
+    actual = pairs["Actual"].to_numpy()
+    pred = pairs["Pred"].to_numpy()
     rows = []
-    for env, index in frame.groupby("Env", sort=True).indices.items():
+    for env, index in pairs.groupby("Env", sort=True, observed=True).indices.items():
         a, p = actual[index], pred[index]
         rows.append({
             "Env": str(env),
@@ -76,7 +93,7 @@ def per_env_table(frame: pd.DataFrame, *, rank_only: bool = False) -> pd.DataFra
     return pd.DataFrame(rows, columns=["Env", "n", "pcc", "mse"])
 
 
-def macro_mean(values: np.ndarray, undefined: str) -> float:
+def macro_mean(values: np.ndarray, undefined: str = "zero") -> float:
     if undefined not in UNDEFINED_POLICIES:
         raise ValueError(f"undefined must be one of {UNDEFINED_POLICIES}")
     values = np.asarray(values, dtype=float)
@@ -85,6 +102,29 @@ def macro_mean(values: np.ndarray, undefined: str) -> float:
         return float(values.mean()) if values.size else float("nan")
     finite = values[np.isfinite(values)]
     return float(finite.mean()) if finite.size else float("nan")
+
+
+def prediction_metrics(frame: pd.DataFrame) -> tuple[dict, pd.DataFrame]:
+    """Point estimates and environment metrics for yield predictions."""
+    pairs = scoring_pairs(frame)
+    table = _per_env_table(pairs)
+    pcc = table["pcc"].to_numpy(dtype=float)
+    counts = table["n"].to_numpy(dtype=float)
+    mse = table["mse"].to_numpy(dtype=float)
+    actual = pairs["Actual"].to_numpy()
+    pred = pairs["Pred"].to_numpy()
+    return {
+        "env_pcc": macro_mean(pcc),
+        "env_pcc_weighted": float(np.average(np.nan_to_num(pcc), weights=counts)) if counts.size else np.nan,
+        "env_mse": float(mse.mean()) if counts.size else np.nan,
+        "env_mse_weighted": float(np.average(mse, weights=counts)) if counts.size else np.nan,
+        "global_pcc": safe_pcc(actual, pred),
+        "global_mse": float(np.mean((actual - pred) ** 2)) if counts.size else np.nan,
+        "n_rows": len(frame),
+        "n_hybrid_env_pairs": len(pairs),
+        "n_envs": len(table),
+        "n_envs_with_defined_pcc": int(np.isfinite(pcc).sum()),
+    }, table
 
 
 # ---------------------------------------------------------------------------

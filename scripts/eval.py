@@ -21,6 +21,7 @@ from models.config import *
 from models.model import *
 from utils.checkpoints import resolve_checkpoint_path
 from utils.loss import macro_env_pearson
+from utils.scoring import macro_mean, per_env_table, prediction_metrics, read_id_env
 from utils.utils import *
 from utils.provenance import any_split_reads_test_labels, append_evaluation_record, record_or_warn, split_summary
 
@@ -112,7 +113,9 @@ def load_data(args,
 def evaluate(model,
              test_loader: DataLoader,
              y_scalers: dict | None,
-             device: torch.device):
+             device: torch.device,
+             *,
+             aligned_yield_scoring: bool = False):
 
     model.eval()
     rows = []
@@ -169,6 +172,22 @@ def evaluate(model,
     
     # convert our multi-dimensional list to a dataframe
     df = pd.DataFrame(rows, columns=['id', 'Env', 'Hybrid', 'parent1', 'parent2', 'Actual', 'Pred', 'RankPred'])
+
+    if aligned_yield_scoring:
+        observed = df.dropna(subset=["Actual"])
+        metrics, table = prediction_metrics(observed)
+        rank_table = per_env_table(observed.assign(Pred=observed["RankPred"]), rank_only=True)
+        pred_slope, pred_intercept = _safe_linear_fit(observed["Actual"], observed["Pred"])
+        rank_slope, rank_intercept = _safe_linear_fit(observed["Actual"], observed["RankPred"])
+        return {
+            **metrics,
+            "pred_slope": pred_slope,
+            "pred_intercept": pred_intercept,
+            "rank_pred_slope": rank_slope,
+            "rank_pred_intercept": rank_intercept,
+            "pcc_by_env": table.set_index("Env")["pcc"].fillna(0.0),
+            "rank_pcc_by_env": rank_table.set_index("Env")["pcc"].fillna(0.0),
+        }, df
 
     # filter to finite pairs for metric computation
     y_true = df['Actual'].to_numpy(dtype=float)
@@ -306,7 +325,7 @@ def save_results(model_type: str, df: pd.DataFrame, out_dir: Path = RESULTS_DIR)
     return out_path
 
 
-def _split_metrics(df: pd.DataFrame, group_col: str) -> pd.DataFrame:
+def _split_metrics(df: pd.DataFrame, group_col: str, *, aligned_yield_scoring: bool = False) -> pd.DataFrame:
     rows = []
     for group, g in df.groupby(group_col, dropna=False, sort=False):
         yt = g["Actual"].to_numpy(dtype=float)
@@ -314,7 +333,7 @@ def _split_metrics(df: pd.DataFrame, group_col: str) -> pd.DataFrame:
         yr = g["RankPred"].to_numpy(dtype=float) if "RankPred" in g else yp
         valid = np.isfinite(yt) & np.isfinite(yp)
         valid_rank = np.isfinite(yt) & np.isfinite(yr)
-        rows.append({
+        row = {
             group_col: str(group),
             "n": int(valid.sum()),
             "pcc": _safe_pcc(yt[valid], yp[valid]) if valid.any() else np.nan,
@@ -324,7 +343,14 @@ def _split_metrics(df: pd.DataFrame, group_col: str) -> pd.DataFrame:
             "rank_pred_slope": _safe_linear_fit(yt[valid_rank], yr[valid_rank])[0] if valid_rank.any() else np.nan,
             "rank_pred_intercept": _safe_linear_fit(yt[valid_rank], yr[valid_rank])[1] if valid_rank.any() else np.nan,
             "mse": float(mean_squared_error(yt[valid], yp[valid])) if valid.any() else np.nan,
-        })
+        }
+        if aligned_yield_scoring:
+            observed = g.dropna(subset=["Actual"])
+            metrics, _ = prediction_metrics(observed)
+            rank = per_env_table(observed.assign(Pred=observed.get("RankPred", observed["Pred"])), rank_only=True)
+            row.update(pcc=metrics["env_pcc"], rank_pcc=macro_mean(rank["pcc"].to_numpy()),
+                       mse=metrics["env_mse"], n_envs=metrics["n_envs"])
+        rows.append(row)
     return pd.DataFrame(rows)
 
 
@@ -333,14 +359,15 @@ def save_scoreboard(
     df: pd.DataFrame,
     out_dir: Path = RESULTS_DIR,
     checkpoint_dir: str | Path | None = None,
+    *,
+    aligned_yield_scoring: bool = False,
 ):
     """
     Save no-leak audit artifacts. Test labels are used only here, after checkpoint
     selection, to analyze final behavior by environment, novelty, and tester.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
-    train_x = pd.read_csv(Path(DATA_DIR) / "X_train.csv", usecols=["id"])
-    train_hybrids = set(train_x["id"].astype(str).apply(extract_hybrid_name))
+    train_hybrids = set(read_id_env(Path(DATA_DIR) / "X_train.csv")["Hybrid"])
 
     scored = df.copy()
     scored["Hybrid"] = scored["Hybrid"].astype(str)
@@ -368,8 +395,10 @@ def save_scoreboard(
             "env_mse": float(mean_squared_error(yt[valid], yp[valid])) if valid.any() else np.nan,
         })
     env_metrics = pd.DataFrame(env_rows)
-    novelty_metrics = _split_metrics(scored, "novel_hybrid")
-    tester_metrics = _split_metrics(scored, "tester").sort_values("n", ascending=False)
+    novelty_metrics = _split_metrics(scored, "novel_hybrid", aligned_yield_scoring=aligned_yield_scoring)
+    tester_metrics = _split_metrics(scored, "tester", aligned_yield_scoring=aligned_yield_scoring).sort_values(
+        "n", ascending=False
+    )
 
     paths = {
         "scored": out_dir / f"{model_type}_scored_predictions.csv",
@@ -427,7 +456,8 @@ def load_model(device: torch.device,
     env_categorical_mode = normalize_env_categorical_mode(env_categorical_mode)
     # the test split must see the same env-input ablation the model trained with
     env_input = {"mode": normalize_env_input_mode(config.get("env_input_mode", "real")),
-                 "seed": int(config.get("env_input_seed", 0))}
+                 "seed": int(config.get("env_input_seed", 0)),
+                 "aligned_yield_scoring": bool(config.get("aligned_yield_scoring", False))}
     full_tf_mlp_type = config.get("full_tf_mlp_type", getattr(args, "full_tf_mlp_type", None))
     calibration_mode = config.get("calibration_mode", getattr(args, "calibration_mode", "none"))
     use_parent_embeddings = config.get("use_parent_embeddings", getattr(args, "use_parent_embeddings", False))
@@ -580,12 +610,14 @@ def main():
 
     # evaluate
     print("Evaluating model...")
-    results, df = evaluate(model, test_loader, y_scalers, device)
+    aligned_yield_scoring = env_input["aligned_yield_scoring"]
+    results, df = evaluate(model, test_loader, y_scalers, device, aligned_yield_scoring=aligned_yield_scoring)
     plot_path = plot_results(model_type, df['Actual'], df['Pred'])
     scoreboard_paths, env_metrics_df, novelty_metrics_df, tester_metrics_df = save_scoreboard(
         model_type,
         df,
         checkpoint_dir=args.checkpoint_dir,
+        aligned_yield_scoring=aligned_yield_scoring,
     )
     metrics_path = RESULTS_DIR / f"{model_type}_test_metrics.csv"
     pd.DataFrame([{
@@ -610,6 +642,7 @@ def main():
             "labels_read": str(Path(DATA_DIR) / "y_test.csv"),
             "test_labels_read": any_split_reads_test_labels(test_data),
             "checkpoints_chosen_before_scoring": True,
+            "aligned_yield_scoring": aligned_yield_scoring,
             "note": ("The checkpoint was chosen by training's selector. Whether the recipe itself was "
                      "chosen by comparing 2024 scores is not visible here; see the AGENTS.md data-use table."),
             "split": split_summary(test_data),

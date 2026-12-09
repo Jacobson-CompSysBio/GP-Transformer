@@ -592,6 +592,23 @@ Run log:      (2026-11-16, written from the training logs before any 2024 score 
                 10 h (3000 epochs worst case is ~7.7 h). Extended runs one job per user at a time, so the
                 three reruns go one after another. Nothing else in the launcher or recipe changed.
 
+### 2026-12-08 — Environmental input ablation with aligned scoring [PRE-REGISTERED]
+
+Compare `paper_recipe_v1` with real environmental features against the same
+recipe with standardized environmental features set to zero. Run seeds 1–3
+in both arms on the extended partition, using the frozen seed-specific LEO
+splits. Each task selects its checkpoint by the highest LEO macro PCC of the
+yield prediction, breaking ties by the lower validation loss, and then scores
+2024 once. `ALIGNED_YIELD_SCORING=True` enables this checkpoint rule on both arms.
+
+Use one mean yield pair per hybrid and environment, equal environment weighting,
+and zero for undefined Pearson correlations. Report real-minus-zero PCC and
+MSE differences on the full 2024 benchmark and on new and known hybrids, with
+matched seeds and environment bootstrap uncertainty. Include ridge plus
+heterozygosity as a ranking reference and the site mean for MSE. This is a
+retrospective development comparison of the contribution of environmental
+inputs to ranking and calibration. Report all completed seeds.
+
 ---
 
 ## 5. Code appendix (reference skeletons — adapt to live `config`/signatures)

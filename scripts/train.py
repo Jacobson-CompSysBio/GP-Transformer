@@ -31,7 +31,7 @@ from utils.loss import (
     envwise_ccc,
 )
 from utils.utils import *
-from utils.utils import EnvStratifiedSampler, str2bool
+from utils.utils import EnvStratifiedSampler, gather_validation_rows, str2bool, validation_yield_metrics
 from utils.backtest import calculate_outer_metrics, validate_and_order_outer_predictions
 from utils.provenance import (
     any_split_reads_test_labels,
@@ -223,6 +223,7 @@ def main():
     huber_delta = _get_arg_or_env("huber_delta", "HUBER_DELTA", 1.0, float)
     # no-env / shuffled-env ablation baselines (utils/dataset.apply_env_input_mode)
     env_input_mode = normalize_env_input_mode(_get_arg_or_env("env_input_mode", "ENV_INPUT_MODE", "real", str))
+    aligned_yield_scoring = str2bool(os.environ.get("ALIGNED_YIELD_SCORING", "False"))
     calibration_ramp_zero_at_start = _get_arg_or_env(
         "calibration_ramp_zero_at_start", "CALIBRATION_RAMP_ZERO_AT_START", False, str2bool
     )
@@ -746,6 +747,7 @@ def main():
             "recipe": {key: os.environ.get(key) for key in (
                 "PAPER_RECIPE_ID", "RECIPE_FILE", "RECIPE_SOURCE_RUN", "RECIPE_SOURCE_WANDB", "RECIPE_SOURCE_COMMIT")},
             "env_input_mode": env_input_mode,
+            "aligned_yield_scoring": aligned_yield_scoring,
             "calibration": {
                 "mode": calibration_mode,
                 "ramp_zero_at_start": calibration_ramp_zero_at_start,
@@ -902,6 +904,7 @@ def main():
                 "env_categorical_mode": env_categorical_mode,
                 "env_cat_embeddings": (env_categorical_mode == "onehot"),
                 "env_input_mode": env_input_mode,
+                "aligned_yield_scoring": aligned_yield_scoring,
                 "env_input_seed": int(args.seed),
                 "val_scheme": val_scheme,
                 "proxy_tester": proxy_tester if val_scheme == "proxy_same_tester" else None,
@@ -1261,6 +1264,8 @@ def main():
 
                 # All-gather across DDP ranks
                 def _all_gather_flat(t):
+                    if aligned_yield_scoring and loader is val_loader:
+                        return gather_validation_rows(t, dataset_len)
                     local_n = torch.tensor([t.shape[0]], device=device)
                     all_n = [torch.zeros_like(local_n) for _ in range(world_size)]
                     dist.all_gather(all_n, local_n)
@@ -1284,6 +1289,10 @@ def main():
                     _gather_predictions(loader, dataset_len, max_batches)
 
                 ltot, lparts = loss_function(full_rank_preds, full_targets, env_id=full_env_ids)
+                mean_parts = {k: float(v) for k, v in lparts.items()}
+                if aligned_yield_scoring and loader is val_loader:
+                    pcc, mse = validation_yield_metrics(loader.dataset, full_total_preds)
+                    return ltot, mean_parts, pcc, pcc, mse
                 rank_env_pcc = macro_env_pearson(
                     full_rank_preds, full_targets, full_env_ids, min_samples=2
                 )
@@ -1293,7 +1302,6 @@ def main():
                 total_env_mse = envwise_mse(
                     full_total_preds, full_targets, full_env_ids, min_samples=2
                 )
-                mean_parts = {k: float(v) for k, v in lparts.items()}
                 return (
                     ltot,
                     mean_parts,

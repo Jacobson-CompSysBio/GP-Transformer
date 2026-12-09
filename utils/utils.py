@@ -11,6 +11,8 @@ from typing import Iterator, List, Optional
 from torch.utils.data import Sampler
 import torch.distributed as dist
 
+from utils.scoring import prediction_metrics
+
 @dataclass
 class LabelScaler:
     mean: float
@@ -23,6 +25,29 @@ class LabelScaler:
         if isinstance(z, torch.Tensor):
             z = z.detach().cpu().numpy()
         return np.asarray(z) * (self.std + 1e-8) + self.mean
+
+
+def gather_validation_rows(local: torch.Tensor, n_rows: int) -> torch.Tensor:
+    """Restore dataset order from a nonshuffled DistributedSampler."""
+    shards = [torch.empty_like(local) for _ in range(dist.get_world_size())]
+    dist.all_gather(shards, local.contiguous())
+    # The sampler assigns row i to rank i % world_size and pads after the real rows.
+    return torch.stack(shards, dim=1).flatten(0, 1)[:n_rows]
+
+
+def validation_yield_metrics(dataset, predictions: torch.Tensor) -> tuple[float, float]:
+    """Score full, dataset-ordered validation predictions in yield units."""
+    pred = predictions.detach().cpu().double().numpy().reshape(-1)
+    scaler = dataset.label_scalers.get("total")
+    if scaler is not None:
+        pred = scaler.inverse_transform(pred)
+    frame = dataset.meta[["Env", "Hybrid"]].assign(
+        Actual=dataset.y_data["Yield_Mg_ha"].to_numpy(dtype=float),
+        Pred=pred,
+    )
+    metrics, _ = prediction_metrics(frame)
+    return metrics["env_pcc"], metrics["env_mse"]
+
 
 def str2bool(v):
     if isinstance(v, bool):
