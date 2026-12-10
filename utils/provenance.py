@@ -36,7 +36,8 @@ def git_state(repo_root: str | Path = REPO_ROOT) -> dict[str, Any]:
                                  text=True, timeout=30, check=True)
         except (OSError, subprocess.SubprocessError):
             return None
-        return out.stdout.strip()
+        # rstrip only: porcelain lines start with a status column that may be a space
+        return out.stdout.rstrip()
 
     status = run("status", "--porcelain", "--untracked-files=no")
     return {

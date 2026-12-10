@@ -1,5 +1,6 @@
 import argparse
 import os
+import re
 import sys
 import torch
 import random
@@ -47,6 +48,17 @@ def validation_yield_metrics(dataset, predictions: torch.Tensor) -> tuple[float,
     )
     metrics, _ = prediction_metrics(frame)
     return metrics["env_pcc"], metrics["env_mse"]
+
+
+CHECKPOINT_ALIASES = ("best_leo", "best_scale", "latest")
+
+
+def checkpoint_tag_arg(value: str) -> str:
+    """Accept a checkpoint alias or a fixed-epoch tag (epoch_NNNN, from CHECKPOINT_EPOCHS)."""
+    if value in CHECKPOINT_ALIASES or re.fullmatch(r"epoch_\d{4,}", value):
+        return value
+    raise argparse.ArgumentTypeError(
+        f"invalid checkpoint tag {value!r}: use one of {', '.join(CHECKPOINT_ALIASES)} or epoch_NNNN")
 
 
 def str2bool(v):
@@ -199,9 +211,9 @@ def parse_args():
                    help="Debug only: skip optimizer step.")
     p.add_argument("--debug_no_autocast", type=str2bool, default=None,
                    help="Debug only: disable bf16 autocast for the training step.")
-    p.add_argument("--checkpoint_tag", type=str, default=None,
-                   choices=["best_leo", "best_scale", "latest"],
-                   help="Eval-only checkpoint alias to load from checkpoint_manifest.json or alias file.")
+    p.add_argument("--checkpoint_tag", type=checkpoint_tag_arg, default=None,
+                   help="Eval-only checkpoint to load: an alias (best_leo, best_scale, latest) from "
+                        "checkpoint_manifest.json, or a fixed-epoch checkpoint epoch_NNNN.")
     p.add_argument('--checkpoint_dir', type=str, required=False,
                    help='Directory from train.py for this run')
     args = p.parse_args()
@@ -393,6 +405,11 @@ def add_runtime_suffix(run_name: str, seed: Optional[int] = None) -> str:
     array_task_id = os.getenv("SLURM_ARRAY_TASK_ID")
     if array_task_id:
         parts.append(f"a{array_task_id}")
+
+    # a LEO split chosen apart from the training seed (LEO_SEED) is part of the run's identity
+    leo_seed = os.getenv("LEO_SEED")
+    if leo_seed and seed is not None and int(leo_seed) != int(seed):
+        parts.append(f"leo{int(leo_seed)}")
 
     name_suffix = os.getenv("RUN_NAME_SUFFIX") or os.getenv("WANDB_NAME_SUFFIX")
     if name_suffix:

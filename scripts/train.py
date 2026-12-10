@@ -158,6 +158,13 @@ def main():
     if val_scheme is None:
         val_scheme = "leo" if leo_val else "year"
     val_scheme = str(val_scheme).strip().lower()
+    # The training seed also picks the LEO environments unless LEO_SEED sets them apart.
+    leo_seed = _get_arg_or_env("leo_seed", "LEO_SEED", args.seed, int)
+    # Fixed-epoch checkpoints (epoch_XXXX.pt) and training past early stopping. After early
+    # stopping fires, best_leo.pt stays at the epoch the recipe would have kept, and training
+    # continues until MIN_EPOCHS so the fixed-epoch checkpoints exist for every run.
+    checkpoint_epochs = {int(e) for e in str(os.getenv("CHECKPOINT_EPOCHS", "")).replace(",", " ").split()}
+    min_epochs = _get_arg_or_env("min_epochs", "MIN_EPOCHS", 0, int)
     if val_scheme == "same_tester_novel_cross":
         val_scheme = "proxy_same_tester"
     proxy_validation_mode = str(
@@ -253,7 +260,7 @@ def main():
     if is_main(rank) and val_scheme == "backtest":
         print(
             f"[INFO] Using nested backtest: fold={backtest_fold_id}, assignments={backtest_assignments_path}, "
-            f"inner LEO {leo_val_fraction*100:.0f}% (seed {args.seed}), outer_audit_every={outer_audit_every}"
+            f"inner LEO {leo_val_fraction*100:.0f}% (seed {leo_seed}), outer_audit_every={outer_audit_every}"
         )
     if is_main(rank) and proxy_validation_mode == "same_tester_novel_cross":
         print(
@@ -284,7 +291,7 @@ def main():
         marker_stats=None,
         leo_val=leo_val,
         leo_val_fraction=leo_val_fraction,
-        leo_seed=args.seed,
+        leo_seed=leo_seed,
         val_scheme=val_scheme,
         proxy_tester=proxy_tester,
         proxy_holdout_frac=proxy_holdout_frac,
@@ -529,7 +536,15 @@ def main():
                                 moe_shared_expert_hidden_dim=moe_shared_expert_hidden_dim,
                                 moe_loss_weight=moe_loss_weight,
                                 config=config).to(device)
+    # Fingerprint of the initial weights: runs with the same training seed should match
+    # whatever their LEO split (no layer is sized from the training data).
+    init_digest = hashlib.sha256()
+    for name, tensor in sorted(model.state_dict().items()):
+        init_digest.update(name.encode())
+        init_digest.update(tensor.detach().cpu().contiguous().numpy().tobytes())
+    init_weights_sha256 = init_digest.hexdigest()
     if is_main(rank):
+        print(f"[INFO] initial weights sha256 {init_weights_sha256[:16]} (seed {args.seed}, LEO seed {leo_seed})")
         model.print_trainable_parameters()
         print(f"[CONFIG] n_embd={config.n_embd}, n_gxe_layer={config.n_gxe_layer}, "
               f"n_head={config.n_head}, dropout={config.dropout}, "
@@ -744,6 +759,7 @@ def main():
             "run_name": wandb_run_name,
             "args": vars(args),
             "seed": int(args.seed),
+            "init_weights_sha256": init_weights_sha256,
             "recipe": {key: os.environ.get(key) for key in (
                 "PAPER_RECIPE_ID", "RECIPE_FILE", "RECIPE_SOURCE_RUN", "RECIPE_SOURCE_WANDB", "RECIPE_SOURCE_COMMIT")},
             "env_input_mode": env_input_mode,
@@ -758,7 +774,7 @@ def main():
             "validation": {
                 "scheme": val_scheme,
                 "leo_val_fraction": leo_val_fraction,
-                "leo_seed": int(args.seed),  # the seed also picks the held-out environments
+                "leo_seed": int(leo_seed),  # the training seed unless LEO_SEED is set
                 "backtest_fold_id": backtest_fold_id,
                 "inner_holdout_parent1_frac": inner_holdout_parent1_frac,
                 "inner_selector": inner_selector,
@@ -775,6 +791,8 @@ def main():
                 "checkpoints": checkpoint_rules,
                 "early_stop_patience_epochs": int(args.early_stop),
                 "max_epochs": int(args.num_epochs),
+                "min_epochs": int(min_epochs),
+                "fixed_epoch_checkpoints": sorted(checkpoint_epochs),
             },
             "test_labels_read_during_training": any_split_reads_test_labels(
                 train_ds, val_ds, val_novel_ds, proxy_val_ds),
@@ -817,6 +835,7 @@ def main():
     novel_last_improved = 0
     best_val_total_env_mse = float("inf")
     last_improved = 0
+    leo_selection_closed_epoch = None  # epoch at which early stopping fired (rank 0)
     iter_num = 0
     t0 = time.time()
     if is_main(rank):
@@ -952,7 +971,7 @@ def main():
                 env_categorical_mode=env_categorical_mode,
                 marker_stats=marker_stats,
                 leo_val_fraction=leo_val_fraction,
-                leo_seed=args.seed,
+                leo_seed=leo_seed,
                 val_scheme="backtest",
                 backtest_assignments_path=backtest_assignments_path,
                 backtest_fold_id=backtest_fold_id,
@@ -1398,7 +1417,9 @@ def main():
             elif not math.isfinite(best_val_env_pcc) and (val_loss_value < best_val_loss):
                 improved = True
 
-            if improved:
+            if leo_selection_closed_epoch is not None:
+                pass  # training on past early stopping: best_leo.pt keeps the recipe's choice
+            elif improved:
                 best_val_loss = val_loss_value
                 best_val_env_pcc = val_env_pcc
                 last_improved = 0
@@ -1469,15 +1490,35 @@ def main():
                 else:
                     novel_last_improved += 1
 
+            if epoch_num in checkpoint_epochs:
+                torch.save(_build_checkpoint(epoch_num, val_loss_value, val_env_pcc),
+                           run_ckpt_dir / f"epoch_{epoch_num:04d}.pt")
+
         # create a stop flag so all ranks stop training
         stop_flag = torch.tensor([0], device=device)
         if is_main(rank):
             # with two selectors, keep going while either still improves
             if last_improved > early_stop and (not inner_novel_enabled or novel_last_improved > early_stop):
-                print(f"*** no improvement for {early_stop} steps, stopping ***")
-                stop_flag[0] = 1
-                stop_reason = "early_stop"
-            elif max_train_minutes and (time.time() - t0) / 60 > max_train_minutes:
+                if leo_selection_closed_epoch is None:
+                    leo_selection_closed_epoch = epoch_num
+                    try:  # bookkeeping must not abort the run (one failed task kills the srun step)
+                        manifest_path = run_ckpt_dir / "checkpoint_manifest.json"
+                        manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+                        manifest["leo_selection_closed_epoch"] = int(epoch_num)
+                        manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True))
+                        run.summary["leo_selection_closed_epoch"] = int(epoch_num)
+                    except Exception as error:  # noqa: BLE001
+                        print(f"[WARNING] leo_selection_closed_epoch={epoch_num} not recorded "
+                              f"({type(error).__name__}: {error})", flush=True)
+                    if epoch_num < min_epochs:
+                        print(f"*** no improvement for {early_stop} steps at epoch {epoch_num}: best_leo.pt is "
+                              f"final; training on to epoch {min_epochs} for fixed-epoch checkpoints ***")
+                if epoch_num >= min_epochs:
+                    print(f"*** no improvement for {early_stop} steps, stopping ***")
+                    stop_flag[0] = 1
+                    stop_reason = "early_stop"
+            # also applies while training on past early stopping to MIN_EPOCHS
+            if stop_flag.item() == 0 and max_train_minutes and (time.time() - t0) / 60 > max_train_minutes:
                 print(f"*** training time budget of {max_train_minutes:g} min reached, stopping ***")
                 stop_flag[0] = 1
                 stop_reason = "time_budget"

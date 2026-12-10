@@ -25,11 +25,12 @@ def check(run_dir: Path, frozen: dict, recipe_id: str | None) -> list[str]:
         return [f"no data_use.json yet in {run_dir.name}"]
     record = json.loads(path.read_text())
     training = record.get("training") or {}
-    seed = str(training.get("seed"))
+    # the LEO split follows validation.leo_seed (the training seed unless LEO_SEED was set)
+    seed = str((training.get("validation") or {}).get("leo_seed", training.get("seed")))
     expected = frozen["leo"]["per_seed"].get(seed)
     problems = []
     if expected is None:
-        problems.append(f"seed {seed} is not a frozen headline seed")
+        problems.append(f"LEO seed {seed} is not a frozen headline seed")
     else:
         splits = training.get("splits", {})
         if splits.get("val", {}).get("envs") != expected["val_envs"]:

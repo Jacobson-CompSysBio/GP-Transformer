@@ -563,6 +563,10 @@ def main():
 
     model_type = resolve_model_type(args)
     model_base_type, _ = split_runtime_suffix(model_type)
+    checkpoint_tag = getattr(args, "checkpoint_tag", None)
+    if checkpoint_tag and checkpoint_tag != "best_leo":
+        # other checkpoints of the same run (epoch_0300, best_scale, ...) get their own output files
+        model_type = f"{model_type}_{checkpoint_tag}"
 
     # set up wand tracking
     load_dotenv()

@@ -21,6 +21,12 @@
 #     sbatch --array=1 --export=ALL,RUN_EVAL=False paper_2024.slurm
 #   No-env / shuffled-env baselines (C4):
 #     sbatch --array=1-3 --export=ALL,ENV_INPUT_MODE=zero paper_2024.slurm
+#   LEO split apart from the training seed, with fixed-epoch checkpoints and training on past
+#   early stopping (best_leo.pt stays the recipe's choice):
+#     sbatch --export=ALL,SEED=1,LEO_SEED=3,MIN_EPOCHS=1000,CHECKPOINT_EPOCHS=100,300 paper_2024.slurm
+#   Then score that run's fixed-epoch checkpoints on one node, no training:
+#     sbatch -N 1 -p batch -t 1:30:00 --dependency=afterok:<train job> \
+#       --export=ALL,EVAL_RUN_KEY=<train job>_0,EVAL_TAGS=epochs paper_2024.slurm
 #
 # Then score all seeds on the same rows with intervals, e.g.
 #   python scripts/score_predictions.py --output-dir data/results/paper_eval/paper_recipe_v1 \
@@ -63,11 +69,17 @@ export https_proxy=http://proxy.ccs.ornl.gov:3128
 export http_proxy=$https_proxy
 export WANDB_HTTP_TIMEOUT=90
 
-RUN_KEY="${SLURM_ARRAY_JOB_ID:-$SLURM_JOB_ID}_${SLURM_ARRAY_TASK_ID:-0}"
+# EVAL_RUN_KEY=<training job id>_<array task, or 0> skips training and scores that run's
+# checkpoints instead (e.g. its fixed-epoch checkpoints on one node, EVAL_TAGS=epochs).
+# RUN_KEY (set by paper_2024_cells.slurm) keeps several runs of one allocation apart.
+EVAL_RUN_KEY="${EVAL_RUN_KEY:-}"
+RUN_KEY="${EVAL_RUN_KEY:-${RUN_KEY:-${SLURM_ARRAY_JOB_ID:-$SLURM_JOB_ID}_${SLURM_ARRAY_TASK_ID:-0}}}"
 mkdir -p logs/ckpt_ids logs/run_ids checkpoints data/results
 export WANDB_RUN_ID_FILE="logs/run_ids/wandb_run_id_${RUN_KEY}.txt"
 export CHECKPOINT_DIR_FILE="logs/ckpt_ids/checkpoint_dir_${RUN_KEY}.txt"
-rm -f "$WANDB_RUN_ID_FILE" "$CHECKPOINT_DIR_FILE"
+if [[ -z "$EVAL_RUN_KEY" ]]; then
+    rm -f "$WANDB_RUN_ID_FILE" "$CHECKPOINT_DIR_FILE"
+fi
 
 export MASTER_ADDR=$(scontrol show hostname $SLURM_NODELIST | head -n1)
 export MASTER_PORT=6000
@@ -77,6 +89,9 @@ export MIOPEN_CUSTOM_CACHE_DIR=$MIOPEN_USER_DB_PATH
 rm -rf "$MIOPEN_USER_DB_PATH" && mkdir -p "$MIOPEN_USER_DB_PATH"
 export MIOPEN_FIND_MODE=NORMAL
 
+if [[ -n "$EVAL_RUN_KEY" ]]; then
+    echo "[INFO] EVAL_RUN_KEY=$EVAL_RUN_KEY: scoring an existing run, no training"
+else
 srun -N ${SLURM_NNODES} \
     -n ${NGPUS} \
     --gpus-per-task=1 \
@@ -144,51 +159,87 @@ srun -N ${SLURM_NNODES} \
         --huber_weight $HUBER_WEIGHT \
         --use_parent_embeddings $USE_PARENT_EMBEDDINGS \
         --use_dual_channel $USE_DUAL_CHANNEL
+fi
 
 if [[ "${RUN_EVAL,,}" != "true" ]]; then
     echo "[INFO] RUN_EVAL=$RUN_EVAL: training only; 2024 was not evaluated."
     exit 0
 fi
 
-if [[ -f "$WANDB_RUN_ID_FILE" ]]; then
-    export WANDB_RESUME=allow
-    export WANDB_RUN_ID=$(cat "$WANDB_RUN_ID_FILE")
-else
-    echo "[WARNING] WandB run id file not found; eval will start a new run."
-    unset WANDB_RESUME WANDB_RUN_ID
-fi
 if [[ ! -f "$CHECKPOINT_DIR_FILE" ]]; then
     echo "[ERROR] checkpoint dir file not found: $CHECKPOINT_DIR_FILE" >&2
     exit 2
 fi
 CHECKPOINT_DIR=$(cat "$CHECKPOINT_DIR_FILE")
-echo "[INFO] evaluating $CHECKPOINT_DIR ($CHECKPOINT_TAG) on 2024"
 
-python -u scripts/eval.py \
-    --batch_size $BATCH_SIZE \
-    --gbs $GBS \
-    --g_enc $G_ENC \
-    --e_enc $E_ENC \
-    --ld_enc $LD_ENC \
-    --gxe_enc $GXE_ENC \
-    --wg $WG \
-    --full_transformer $FULL_TRANSFORMER \
-    --num_epochs $NUM_EPOCHS \
-    --lr $LR \
-    --weight_decay $WEIGHT_DECAY \
-    --dropout $DROPOUT \
-    --early_stop $EARLY_STOP \
-    --g_layers $G_LAYERS \
-    --ld_layers $LD_LAYERS \
-    --mlp_layers $MLP_LAYERS \
-    --gxe_layers $GXE_LAYERS \
-    --heads $HEADS \
-    --emb_size $EMB_SIZE \
-    --g_input_type $G_INPUT_TYPE \
-    --env_categorical_mode $ENV_CATEGORICAL_MODE \
-    --checkpoint_dir "$CHECKPOINT_DIR" \
-    --checkpoint_tag $CHECKPOINT_TAG \
-    --loss $LOSS \
-    --loss_weights $LOSS_WEIGHTS \
-    --scale_targets $SCALE_TARGETS \
-    --calibration_mode $CALIBRATION_MODE
+# EVAL_TAGS: checkpoints to score, comma or space separated; default the recipe's ($CHECKPOINT_TAG).
+# 'epochs' expands to every fixed-epoch checkpoint (epoch_XXXX.pt, from CHECKPOINT_EPOCHS).
+# Only the recipe checkpoint is logged to the training run's W&B record; every score is
+# recorded in the run's data_use.json and written to data/results under its own name.
+EVAL_TAGS="${EVAL_TAGS:-$CHECKPOINT_TAG}"
+TAGS=()
+for tag in ${EVAL_TAGS//,/ }; do
+    if [[ "$tag" == "epochs" ]]; then
+        for f in "$CHECKPOINT_DIR"/epoch_*.pt; do
+            [[ -e "$f" ]] && TAGS+=("$(basename "$f" .pt)")
+        done
+    else
+        TAGS+=("$tag")
+    fi
+done
+BASE_WANDB_MODE="${WANDB_MODE:-}"
+
+eval_checkpoint() {  # $1 = checkpoint tag
+    if [[ "$1" == "$CHECKPOINT_TAG" ]]; then
+        if [[ -n "$BASE_WANDB_MODE" ]]; then export WANDB_MODE="$BASE_WANDB_MODE"; else unset WANDB_MODE; fi
+        if [[ -f "$WANDB_RUN_ID_FILE" ]]; then
+            export WANDB_RESUME=allow
+            export WANDB_RUN_ID=$(cat "$WANDB_RUN_ID_FILE")
+        else
+            echo "[WARNING] WandB run id file not found; eval will start a new run."
+            unset WANDB_RESUME WANDB_RUN_ID
+        fi
+    else
+        export WANDB_MODE=disabled
+        unset WANDB_RESUME WANDB_RUN_ID
+    fi
+    echo "[INFO] evaluating $CHECKPOINT_DIR ($1) on 2024"
+    python -u scripts/eval.py \
+        --batch_size $BATCH_SIZE \
+        --gbs $GBS \
+        --g_enc $G_ENC \
+        --e_enc $E_ENC \
+        --ld_enc $LD_ENC \
+        --gxe_enc $GXE_ENC \
+        --wg $WG \
+        --full_transformer $FULL_TRANSFORMER \
+        --num_epochs $NUM_EPOCHS \
+        --lr $LR \
+        --weight_decay $WEIGHT_DECAY \
+        --dropout $DROPOUT \
+        --early_stop $EARLY_STOP \
+        --g_layers $G_LAYERS \
+        --ld_layers $LD_LAYERS \
+        --mlp_layers $MLP_LAYERS \
+        --gxe_layers $GXE_LAYERS \
+        --heads $HEADS \
+        --emb_size $EMB_SIZE \
+        --g_input_type $G_INPUT_TYPE \
+        --env_categorical_mode $ENV_CATEGORICAL_MODE \
+        --checkpoint_dir "$CHECKPOINT_DIR" \
+        --checkpoint_tag "$1" \
+        --loss $LOSS \
+        --loss_weights $LOSS_WEIGHTS \
+        --scale_targets $SCALE_TARGETS \
+        --calibration_mode $CALIBRATION_MODE
+}
+
+# A failed checkpoint does not stop the others; the script still exits nonzero at the end.
+EVAL_FAILED=()
+for tag in "${TAGS[@]}"; do
+    eval_checkpoint "$tag" || EVAL_FAILED+=("$tag")
+done
+if (( ${#EVAL_FAILED[@]} )); then
+    echo "[ERROR] eval failed for: ${EVAL_FAILED[*]}" >&2
+    exit 1
+fi

@@ -694,6 +694,87 @@ Conclusion:   Holdouts defined by name (parent1, tester, cohort, year) do not re
               2024 new-hybrid ranking, so alignment needs a different approach. That question is
               open. The environmental-input ablation waits for it (12-08 entry, decision 1).
 
+### 2026-12-09 — Where the seed spread comes from: LEO split x initialization  [PRE-REGISTERED]
+Class:        diagnostic (validation design)
+Why:          In the 12-08 ablation the seed set 2024 new-hybrid PCC (0.33-0.35 / 0.29 / 0.23 for
+              seeds 1 / 2 / 3, the same in both arms) while known-hybrid PCC stayed at 0.59-0.61.
+              The training seed fixes three things at once:
+              - the LEO environments, which set both the training data and the validation set
+                that picks the checkpoint and the stop;
+              - the initialization and dropout;
+              - the batch order.
+              This test separates the LEO split from the initialization. It also separates the
+              split's effect through the training data from its effect through the stopping epoch.
+              Batch order stays tied to the training seed; it cannot be held fixed across splits
+              anyway, because the training rows differ.
+Design:       paper_recipe_v1, real environmental inputs, ALIGNED_YIELD_SCORING=True (as in
+              6119749). Four cells (training seed : LEO seed): 3:1, 1:3, 1:1, 3:3, one run each, run in
+              that order in one 4-node extended allocation (paper_2024_cells.slurm). Cells 1:1 and
+              3:3 repeat 6119750 (s1) and 6119749 (s3).
+              - LEO_SEED sets the LEO split apart from the training seed.
+              - MIN_EPOCHS=1000: when early stopping fires (patience 200), best_leo.pt is frozen at
+                the recipe's choice and training continues to epoch 1000. If early stopping fires
+                later than 1000, the run stops there, as the recipe would.
+              - CHECKPOINT_EPOCHS = 25, 50, 100, 150, 200, 300, 400, 500, 600, 700, 800, 900, 1000,
+                1250, 1500, 2000, 2500. Every cell has the epochs up to 1000.
+              - 2024 is scored once for best_leo.pt (the recipe checkpoint, the only score logged to
+                W&B) and once for each fixed-epoch checkpoint. LEO is logged every epoch, as before.
+              - The learning-rate schedule is unchanged: its cosine spans min(2 x patience,
+                NUM_EPOCHS) = 400 epochs. Training past the trigger runs at the floor rate and
+                changes nothing before the trigger.
+              - Each run logs a SHA-256 of its initial weights. No layer is sized from the training
+                data, so cells with the same training seed should match.
+Metric:       Macro env-PCC on 2024 new hybrids (primary) and on all rows, from
+              scripts/score_predictions.py (one mean pair per Env x Hybrid, undefined r = 0). Known
+              hybrids are reported, not read.
+Checks (R0):  Before any 2024 score is read:
+              a. check_run_against_split.py passes for each cell: LEO environments and row counts
+                 match the frozen split for its LEO seed, clean commit, y_test unread in training.
+              b. Initial-weight fingerprints match within each training seed (3:1 = 1:1, 1:3 = 3:3).
+              c. Reproduction: 1:1 and 3:3 select the epoch 6119750 / 6119749 selected (300 / 718),
+                 or one whose LEO score is within 1e-3 of it. Their 2024 new-hybrid PCC is within
+                 0.02 of 0.332 / 0.234.
+              If (a) or (b) fails, the design does not separate what it claims: report it, read
+              nothing. If (c) fails, report both runs of each corner and read the 2x2 from the new
+              runs.
+Reads:        New-hybrid PCC. Effects are differences of 2x2 means, compared by size (either sign).
+              Reference gap (seed 1 - seed 3) about 0.10; noise floor about 0.02 (same-seed real vs
+              zero pairs differed by up to 0.018). scripts/analyze_split_init.py computes R0(b,c)
+              and R1-R3; it is committed with this entry, before any run.
+              R1, at the recipe checkpoint: split effect = mean over init of (LEO 1 - LEO 3); init
+                 effect = mean over split of (init 1 - init 3).
+                 - Split: split effect >= 0.04 and >= 2 x |init effect|.
+                 - Init: init effect >= 0.04 and >= 2 x |split effect|.
+                 - Both: both >= 0.04 and neither at least double the other.
+                 - Neither: both < 0.04; the seed gap does not repeat in this design.
+              R2, at matched epochs: the same two effects at each fixed epoch from 100 to 1000,
+                 reported per epoch and as their mean over those 11 epochs. If R1 reads split (or
+                 both): a matched-epoch split effect below half the recipe-checkpoint split effect
+                 means the split acts mainly through the stopping epoch; half or more means it acts
+                 mainly through the training data.
+              R3, descriptive: within each run, Spearman over the fixed epochs between LEO and 2024
+                 new-hybrid PCC, and the best fixed epoch for 2024 new hybrids against the recipe's
+                 epoch.
+Actions:      Nothing is chosen from these scores.
+              - Split, through stopping: the alignment target is the stopping rule. Next, test
+                epoch rules that do not depend on LEO (fixed epoch chosen on history, checkpoint
+                averaging) against 2024.
+              - Split, through data: which environments are held out shapes new-hybrid accuracy.
+                Next, a full-data refit at a fixed epoch, and what the split-1 and split-3 held-out
+                environments remove from training.
+              - Init: optimization variance. No validation set can be expected to pick seeds; move
+                to seed ensembles and ask validation only to rank recipes.
+              - Neither: report it; the seed gap is not stable under this design.
+              In every case the environmental-input ablation keeps waiting for alignment (12-08
+              entry, decision 1).
+Cost:         Four runs to at least 1000 epochs on 4 nodes: about 2.6 h each at 9.2 s/epoch, up to
+              7.7 h if early stopping fires late. Plus about 17 sequential 2024 evaluations per run.
+              One 24 h extended allocation. If walltime cuts the last cell (3:3), R1 uses 6119749
+              for that corner and R2 is read on the three cells with fixed epochs.
+2024 labels:  Up to 4 x 18 scorings, EVALUATION_SPLIT.md §4 row 11. Smoke jobs 6133496 (12 epochs)
+              and 6133600 (8 epochs, early stopping forced at patience 0 to test training on past it),
+              one node each, also scored 2024 for throwaway models.
+
 ---
 
 ## 5. Code appendix (reference skeletons — adapt to live `config`/signatures)
