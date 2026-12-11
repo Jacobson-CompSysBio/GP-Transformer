@@ -800,6 +800,57 @@ Run log:      (2026-12-11, from the training logs and records before any 2024 sc
                 initialization (LEO seed 1: 296 / 300 for both inits; LEO seed 3: 1460 / 1415). And
                 with patience 200 on a flat LEO curve, a 0.0015 LEO difference moved the seed-3
                 stopping epoch by 700.
+Outcome:      (2026-12-11; scripts/analyze_split_init.py --job 6135835 ->
+              data/results/split_init/6135835.) 2024 macro env-PCC on new hybrids, one run per cell:
+
+                cell (seed:LEO)   ep 100  ep 150  ep 300  ep 600  ep 1000  recipe checkpoint
+                1:1               0.317   0.348   0.331   0.316   0.311    0.331 (ep 300)
+                3:1               0.326   0.337   0.283   0.285   0.284    0.305 (ep 296)
+                1:3               0.319   0.314   0.294   0.289   0.282    0.275 (ep 1460)
+                3:3               0.275   0.310   0.226   0.228   0.206    0.252 (ep 1415)
+                LEO, 4-cell mean  0.311   0.317   0.323   0.326   0.326
+
+              - R0(c), 2024 half: 1:1 0.331 vs 0.332 (pass); 3:3 0.252 at epoch 1415 vs 0.234 at 718
+                (fail, as the training half already showed).
+              - R1 (recipe checkpoint): split effect +0.055, init effect +0.024, interaction +0.004
+                -> "split". The margin over the rule (split >= 2 x init = 0.048) is 0.007.
+              - R2 (11 matched epochs 100-1000): split +0.042, init +0.044 -> by the rule (0.042 is
+                at least half of 0.055), "through the training data". But the init effect is as large
+                as the split effect, and the interaction runs -0.02 to -0.05 at 9 of 11 epochs: the
+                gap at matched epochs is mostly one cell (3:3) sitting low.
+              - R3: the best fixed epoch for 2024 new hybrids is 150 in three cells and 100 in the
+                fourth (1:3; 0.319 vs 0.314 at 150), against recipe epochs 296-1460. Spearman(LEO,
+                2024 new) over the fixed epochs: 1:1 +0.23, 3:1 -0.15, 1:3 -0.34, 3:3 -0.45.
+              - From epoch 150 to 1000 every cell loses new-hybrid PCC (-0.037, -0.053, -0.032,
+                -0.104) while LEO rises; known hybrids move -0.034 to +0.003. The cells' new-hybrid
+                SD is 0.018 at epoch 150, 0.043 at 300 and 0.045 at 1000 (recipe checkpoints 0.034).
+              - Noise: the repeated 3:3 run scored 0.205 at epoch 700, the original 0.234 at 718, on
+                LEO curves within 0.004. Checkpoint-to-checkpoint wobble late in a run is 0.01-0.03.
+                With one run per cell, a 2x2 effect has a standard error near that size, so the R1
+                and R2 effects (0.04-0.055) are about two standard errors.
+Read:         The pre-registered rules give "split, through the training data", but neither call
+              clears the noise: the attribution between split and initialization is not settled by
+              one run per cell. What does hold in all four runs:
+              1. LEO points the wrong way after epoch ~150. New-hybrid accuracy on 2024 peaks at
+                 epoch 100-150 and falls while LEO keeps rising, so LEO-based stopping lands past the
+                 peak (epochs 296-1460).
+              2. Most of the seed spread is made after epoch 150 (SD 0.018 there, 0.034-0.045 later).
+              3. The stopping epoch follows the LEO split (LEO seed 1: ~300, LEO seed 3: ~1400 with
+                 either init) and is fragile (a 0.0015 LEO difference moved it by 700 epochs).
+              Possible mechanism, not tested: the recipe's env-affine calibration starts at epoch 150
+              (CALIBRATION_START_EPOCH; ramp 100 epochs; its heads read the env-token embeddings that
+              the rank path shares, and from epoch 250 10% of its gradient reaches the rank output).
+              Two cells drop sharply between 150 and 200 (-0.066, -0.048), two barely (-0.004). The
+              cohort fold runs had the same shape without calibration (2026-10-29 / 10-30 entries:
+              outer new-cross PCC peaked at epoch 25-50 and fell 0.012 by 375 in 4/5 folds while LEO
+              and the inner novel cell rose; the env-contrastive term was ruled out), so calibration
+              cannot be the whole story.
+              Epoch 150 was seen on 2024 and is not chosen from here: any epoch rule must come from
+              somewhere else, and the paper must disclose that this curve was seen (row 11).
+Decision:     (user, 2026-12-11) Record this; run two label-free CPU checks (what LEO splits 1 and 3
+              remove from training; how predictions relate to heterozygosity over epochs); and run
+              the LEO-free full-data test (next entry). The environmental-input ablation keeps
+              waiting.
 
 ---
 
