@@ -160,6 +160,11 @@ def main():
     val_scheme = str(val_scheme).strip().lower()
     # The training seed also picks the LEO environments unless LEO_SEED sets them apart.
     leo_seed = _get_arg_or_env("leo_seed", "LEO_SEED", args.seed, int)
+    # Full-data training: the LEO environments stay in training and the LEO split becomes an
+    # in-sample monitor, so nothing is held out and nothing selects a checkpoint from it.
+    full_data = _get_arg_or_env("full_data", "FULL_DATA", False, str2bool)
+    if full_data and val_scheme != "leo":
+        raise ValueError(f"FULL_DATA=True needs val_scheme='leo' (got {val_scheme!r})")
     # Fixed-epoch checkpoints (epoch_XXXX.pt) and training past early stopping. After early
     # stopping fires, best_leo.pt stays at the epoch the recipe would have kept, and training
     # continues until MIN_EPOCHS so the fixed-epoch checkpoints exist for every run.
@@ -292,6 +297,7 @@ def main():
         leo_val=leo_val,
         leo_val_fraction=leo_val_fraction,
         leo_seed=leo_seed,
+        leo_train_on_val_envs=full_data,
         val_scheme=val_scheme,
         proxy_tester=proxy_tester,
         proxy_holdout_frac=proxy_holdout_frac,
@@ -313,6 +319,9 @@ def main():
     if is_main(rank) and val_scheme == "leo":
         print(f"[INFO] Train samples: {len(train_ds):,}, Train envs: {train_ds.env_id_tensor.unique().numel()}")
         print(f"[INFO] LEO val envs: {len(leo_val_envs) if leo_val_envs else 0}")
+        if full_data:
+            print("[INFO] FULL_DATA: the LEO environments are also in training; their scores are an "
+                  "in-sample monitor, and best_leo.pt is not a held-out selection")
     if is_main(rank) and val_scheme == "proxy_same_tester":
         print(f"[INFO] Proxy diagnostics: {json.dumps(train_ds.proxy_info, sort_keys=True)}")
     
@@ -775,6 +784,7 @@ def main():
                 "scheme": val_scheme,
                 "leo_val_fraction": leo_val_fraction,
                 "leo_seed": int(leo_seed),  # the training seed unless LEO_SEED is set
+                "full_data": bool(full_data),  # True: the val environments are also in training
                 "backtest_fold_id": backtest_fold_id,
                 "inner_holdout_parent1_frac": inner_holdout_parent1_frac,
                 "inner_selector": inner_selector,

@@ -323,6 +323,7 @@ class GxE_Dataset(Dataset):
                  leo_val_envs: Optional[set] = None,
                  leo_val_fraction: float = 0.15,
                  leo_seed: int = 42,
+                 leo_train_on_val_envs: bool = False,
                  val_scheme: str = "year",
                  proxy_tester: str = "PHP02",
                  proxy_holdout_frac: float = 0.20,
@@ -360,6 +361,8 @@ class GxE_Dataset(Dataset):
             leo_val_envs (Optional[set]): pre-computed set of val environments (from train split)
             leo_val_fraction (float): fraction of environments to hold out for LEO val
             leo_seed (int): random seed for LEO environment selection
+            leo_train_on_val_envs (bool): full-data training: the train split keeps the LEO
+                environments, so the val split is an in-sample monitor, not a holdout
             val_scheme (str): one of 'year', 'leo', 'proxy_same_tester', or 'backtest'
             proxy_tester (str): tester used for proxy_same_tester validation
             proxy_holdout_frac (float): fraction of proxy-tester parent1 groups to hold out
@@ -390,6 +393,7 @@ class GxE_Dataset(Dataset):
         self.data_path = data_path
         self.residual_flag = residual
         self.leo_val = leo_val
+        self.leo_train_on_val_envs = bool(leo_train_on_val_envs)
         self.val_scheme = str(val_scheme).strip().lower()
         if self.leo_val and self.val_scheme == "year":
             self.val_scheme = "leo"
@@ -488,8 +492,8 @@ class GxE_Dataset(Dataset):
             env_in_val = x_raw['Env'].isin(leo_val_envs)
             
             if split == "train":
-                # Train: all pre-2024 data EXCEPT held-out environments
-                keep_mask = pre_test_mask & ~env_in_val
+                # Train: all pre-2024 data EXCEPT held-out environments (all of it for full-data runs)
+                keep_mask = pre_test_mask if self.leo_train_on_val_envs else pre_test_mask & ~env_in_val
             else:  # val
                 # Val: only the held-out environments (from any year < 2024)
                 keep_mask = pre_test_mask & env_in_val

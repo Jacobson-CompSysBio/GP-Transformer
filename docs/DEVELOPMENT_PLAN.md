@@ -851,6 +851,95 @@ Decision:     (user, 2026-12-11) Record this; run two label-free CPU checks (wha
               remove from training; how predictions relate to heterozygosity over epochs); and run
               the LEO-free full-data test (next entry). The environmental-input ablation keeps
               waiting.
+Diagnostics:  (2026-12-11, label-free: scripts/diagnose_split_init.py --job 6135835 ->
+              data/results/split_init/6135835/diagnostics. Part A reads ids only; Part B compares
+              predictions with reference predictions, never with 2024 yields.)
+              A. What the LEO splits remove. 2024's 959 new hybrids come from 507 lines and 2 testers;
+                 every line keeps training rows under every split. LEO seed 1 removes more 2024-related
+                 data than seed 3, not less: 32.7% vs 24.4% of the two testers' training rows, 16.6% vs
+                 16.2% of the lines' rows, 20,683 vs 16,195 rows at 2024 sites, 7 vs 2 environments from
+                 2022-2023. Yet the LEO-seed-1 cells score higher on 2024 new hybrids, so the split does
+                 not act by withholding 2024-related data. What differs is where it stops training
+                 (~300 vs ~1400).
+              B. How the predictions change. On 2024 new hybrids the predictions correlate 0.56-0.75
+                 within environments with heterozygosity and -0.04 to +0.13 with additive marker ridge
+                 (known hybrids: 0.20-0.34 and 0.50-0.73). After epoch 150 the new-hybrid predictions
+                 keep moving while the known-hybrid ones settle (correlation of epoch 1000 with the same
+                 run's epoch 150: new 0.76-0.93, known 0.93-0.98), and the runs move apart on new hybrids
+                 only (mean correlation between runs: new 0.95 at epoch 50, 0.91 at 150, 0.79 at 1000;
+                 known 0.94-0.98 throughout). LEO, ~100% known hybrids, cannot see this.
+                 Correlation with heterozygosity tracks a run's 2024 new-hybrid PCC across its
+                 checkpoints in 3:3 (Spearman +0.95) and 3:1 (+0.55) but not in 1:1 (-0.27) or 1:3
+                 (-0.09); it is not a general signal, and heterozygosity is unusually predictive on 2024
+                 (0.243 new vs ~0.10 on the folds), so it is not one to select on. Agreement between runs
+                 on unlabelled new genotypes needs no labels and tracks the 4-run mean new-hybrid PCC over
+                 epochs (Spearman +0.69, 13 epochs); the next test records it as R4.
+
+### 2026-12-11 — LEO-free full-data training: no held-out split, no selected checkpoint  [PRE-REGISTERED]
+Class:        diagnostic (selection rule); development use of 2024 (EVALUATION_SPLIT.md §4 row 12).
+Question:     The split x init test found that LEO-based stopping lands past the 2024 new-hybrid peak
+              and that most of the seed spread is made after it. Does a recipe with no LEO holdout and
+              no selected checkpoint (train on every 2014-2023 environment; average predictions over a
+              fixed window of checkpoints and over seeds) do as well or better on 2024 new hybrids than
+              LEO-selected checkpoints, with less spread?
+Design:       paper_recipe_v1 with configs/paper_recipe_v1_fulldata.env on top:
+              - FULL_DATA=True: the seed's LEO environments stay in training and are scored only as an
+                in-sample monitor. best_leo.pt is still written and is not used.
+              - NUM_EPOCHS=1001 and MIN_EPOCHS=1001: no run ends before epoch 1000. The learning-rate
+                schedule is the recipe's (cosine over min(2 x 200, 1001) = 400 epochs).
+              - CHECKPOINT_EPOCHS every 25 epochs from 25 to 400 and every 100 from 500 to 1000 (22),
+                each scored on 2024 (EVAL_TAGS=epochs). Real environmental inputs,
+                ALIGNED_YIELD_SCORING=True.
+              - Seeds 1-5 (training seed = LEO seed), run in order in one 4-node extended allocation
+                (paper_2024_cells.slurm, CELLS 1:1 2:2 3:3 4:4 5:5).
+              The averaging window, epochs 25-400, is the recipe's own learning-rate horizon, fixed
+              before this test; it is not the 2024 peak (150). The 2024 curve of the split x init test
+              was seen before this choice, and the paper must say so.
+Metric:       2024 macro env-PCC on new hybrids (primary); all rows and known hybrids reported. Scored
+              by scripts/score_predictions.py (undefined r = 0). Ensembles are equal-weight averages
+              of within-environment z-scored predictions (rank-only).
+Checks (R0):  Before any 2024 score is read:
+              a. check_run_against_split.py passes with full data: training rows = all 143,050
+                 2014-2023 rows, LEO environments as frozen for the seed, clean commit, y_test unread.
+              b. All 22 fixed checkpoints are scored for every run.
+              c. Seeds 1 and 3 start from the initial weights of job 6135835 (55d4598c..., e0d2076b...).
+              If (a) or (c) fails, report it and read nothing.
+Reads:        scripts/analyze_full_data.py, committed with this entry, computes R0 and R1-R4.
+              R1 (primary): A = checkpoint-and-seed average (epochs 25-400 every 25, seeds 1-5: 80
+                 prediction sets). B = LEO-selected seed ensemble of the aligned real-env runs (6119749
+                 seeds 1-3 at their recipe checkpoints). Difference A - B on new hybrids with the paired
+                 environment-bootstrap 95% interval.
+                 - LEO-free better: difference >= +0.02 and interval above 0.
+                 - LEO-free worse: difference <= -0.02 and interval below 0.
+                 - Otherwise no clear difference.
+                 Also with the full-data seeds 1-3 only (matched seeds). A averages 80 prediction sets
+                 and B 3, so part of any gain is ensembling; B is the closest LEO-selected comparison
+                 available without new runs.
+              R2: SD over the 5 seeds of single-checkpoint new-hybrid PCC at epochs 150, 300 and 1000,
+                 against the split x init cells (0.018, 0.043, 0.045). SD at 1000 <= 0.022: removing the
+                 LEO split removed most of the late spread. Above: the spread comes from optimization.
+              R3: each seed's best fixed epoch and its change from 150 to 1000. The decline replicates if
+                 at least 4 of 5 seeds lose >= 0.02.
+              R4 (descriptive, label-free): agreement between seeds on 2024 new hybrids, and correlation
+                 with heterozygosity, at each epoch; Spearman of each with the seed-mean 2024 new-hybrid
+                 PCC over the 22 epochs (split x init runs: +0.69 for agreement).
+Actions:      Nothing is chosen from these scores.
+              - R1 better: LEO-based selection costs new-hybrid accuracy. Next, test the same LEO-free
+                rule on history (the frozen recipe on the cohort folds, AGENTS.md item 8) before it can
+                replace the frozen recipe's selection. The headline stays the frozen recipe unless the
+                user decides otherwise.
+              - R1 no clear difference: the LEO-free rule matches LEO selection with no selection signal;
+                prefer it if R2 shows less spread.
+              - R1 worse: holding out and selecting on LEO helps; return to the validation design.
+              - R3 decline replicates: the post-peak decline is a property of training, not of LEO.
+                Next, a matched calibration-off arm (the env-affine calibration starts at epoch 150).
+              - The environmental-input ablation keeps waiting.
+Cost:         Five runs to epoch 1000 on 4 nodes, about 3 h each (17% more training rows than the LEO
+              runs), plus 22 evaluations each (~1.2 min): about 17.5 h in one 24 h extended
+              allocation. If walltime cuts seed 5, R1 reads seeds 1-4; the matched seeds 1-3
+              comparison is unaffected.
+2024 labels:  5 x 22 scorings, EVALUATION_SPLIT.md §4 row 12. Smoke job 6156635 (5 epochs, one node,
+              seeds 1 and 3) also scored 2024 for throwaway models.
 
 ---
 

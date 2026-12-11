@@ -202,6 +202,27 @@ class DatasetSplitTests(unittest.TestCase):
             self.assertTrue((train.meta["Year"] < 2024).all())
             self.assertTrue((val.meta["Year"] < 2024).all())
 
+    def test_full_data_training_keeps_the_leo_environments(self):
+        from utils.dataset import GxE_Dataset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_synthetic_gxe_data(root)
+            data_path = f"{root}/"
+            common = dict(data_path=data_path, scale_targets=False, val_scheme="leo",
+                          leo_val_fraction=0.40, leo_seed=11)
+
+            held_out = GxE_Dataset(split="train", **common)
+            full = GxE_Dataset(split="train", leo_train_on_val_envs=True, **common)
+            val = GxE_Dataset(split="val", scaler=full.scaler, leo_val_envs=full.leo_val_envs,
+                              parent_vocab=full.parent_vocab, **common)
+
+            # the same environments are picked; full data trains on them, the holdout run does not
+            self.assertEqual(full.leo_val_envs, held_out.leo_val_envs)
+            self.assertEqual(len(full), len(held_out) + len(val))
+            self.assertTrue(set(val.meta["id"]) <= set(full.meta["id"]))
+            self.assertTrue((full.meta["Year"] < 2024).all())
+
     def test_parent_metadata_does_not_shift_marker_and_env_blocks(self):
         from utils.dataset import GxE_Dataset
 

@@ -92,6 +92,7 @@ afterwards. Every row below happened after the release, except the first.
 | 9 | planned | Final reporting: paper_recipe_v1 seeds 1–5; no-env, shuffled-env, and late-fusion arms | Scored once each with the shared scorer; reported, not used for choices |
 | 10 | 2026-12-09 | Environmental-input ablation with aligned scoring (jobs 6119749 real, 6119752 zero; seeds 1–3), scored to `paper_eval/env_ablation_aligned_v1`; post hoc diagnostics on the same predictions (additive hybrid + env decomposition, new/known PCC by seed, het tracking) | Development use. No model or checkpoint chosen. Decided from it: the ablation is provisional and is re-run after validation is aligned; development comparisons pair seeds (DEVELOPMENT_PLAN.md, 2026-12-08 entry) |
 | 11 | 2026-12-09 – 12-11 | LEO split x initialization test (DEVELOPMENT_PLAN.md 2026-12-09 entry): four cells, each scored at its recipe checkpoint and at up to 17 fixed epochs; smoke jobs 6133496 and 6133600 (12- and 8-epoch throwaway models) | Development use: locates the seed spread. Nothing chosen from these scores |
+| 12 | 2026-12-11 – | LEO-free full-data test (DEVELOPMENT_PLAN.md 2026-12-11 entry): five seeds trained on every 2014-2023 environment, each scored at 22 fixed epochs, plus checkpoint/seed ensembles; smoke job 6156635 (5-epoch throwaway models) | Development use: compares a selection rule. Nothing chosen from these scores |
 
 Not label uses, but 2024 data all the same:
 - 2024 markers and environmental covariates are model inputs at prediction time.

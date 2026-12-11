@@ -37,8 +37,12 @@ def check(run_dir: Path, frozen: dict, recipe_id: str | None) -> list[str]:
             problems.append("LEO validation environments differ from the frozen split")
         if splits.get("val", {}).get("n_rows") != expected["n_val_rows"]:
             problems.append(f"validation rows {splits.get('val', {}).get('n_rows')} != {expected['n_val_rows']}")
-        if splits.get("train", {}).get("n_rows") != expected["n_train_rows"]:
-            problems.append(f"training rows {splits.get('train', {}).get('n_rows')} != {expected['n_train_rows']}")
+        # full-data runs also train on the LEO environments (all 2014-2023 rows)
+        full_data = bool((training.get("validation") or {}).get("full_data"))
+        expected_train = expected["n_train_rows"] + (expected["n_val_rows"] if full_data else 0)
+        if splits.get("train", {}).get("n_rows") != expected_train:
+            problems.append(f"training rows {splits.get('train', {}).get('n_rows')} != {expected_train}"
+                            + (" (full data)" if full_data else ""))
     if training.get("test_labels_read_during_training") is not False:
         problems.append("training read y_test.csv")
     if record.get("git", {}).get("dirty"):

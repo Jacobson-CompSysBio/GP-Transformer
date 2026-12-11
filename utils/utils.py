@@ -299,6 +299,8 @@ def make_run_name(args) -> str:
     # env-input ablations (no-env / shuffled-env baselines) must never share a name with real runs
     env_input_mode = str(_get_arg_env("env_input_mode", "ENV_INPUT_MODE", "real", str)).strip().lower() or "real"
     envcat += f"env{env_input_mode}+" if env_input_mode != "real" else ""
+    # full-data runs train on the LEO environments too; never share a name with held-out runs
+    envcat += "fulldata+" if _get_arg_env("full_data", "FULL_DATA", False, str2bool) else ""
 
     if (not full_transformer) and (args.gxe_enc in ["tf", "mlp", "cnn"]):
         gxe = f"{args.gxe_enc}+"
