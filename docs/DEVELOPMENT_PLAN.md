@@ -775,6 +775,32 @@ Cost:         Four runs to at least 1000 epochs on 4 nodes: about 2.6 h each at 
               and 6133600 (8 epochs, early stopping forced at patience 0 to test training on past it),
               one node each, also scored 2024 for throwaway models.
 
+Submitted 2026-12-09 as job `6135835` (extended, 4 nodes, commit 0872bec, clean tree). It ran
+2026-12-10 13:35 to 12-11 04:11 (14.6 h).
+
+Run log:      (2026-12-11, from the training logs and records before any 2024 score was opened.)
+              All four cells completed: no NaN, NCCL, OOM, traceback or failed-eval lines, 60 of 60
+              2024 evaluations written.
+              - R0(a) passes for all four cells (check_run_against_split.py OK, commit 0872bec, clean,
+                y_test unread in training).
+              - R0(b) passes: initial weights 55d4598c... in both seed-1 cells, e0d2076b... in both
+                seed-3 cells.
+              - Selected epoch (LEO macro PCC) / epoch early stopping fired:
+                  3:1  296 (0.3242) / 497        1:1  300 (0.3240) / 501
+                  1:3  1460 (0.3402) / 1661      3:3  1415 (0.3368) / 1616
+                Fixed-epoch checkpoints 25-1000 exist in every cell; 1250 and 1500 also in 1:3 and 3:3.
+              - R0(c), training half: 1:1 reproduces 6119749_1 (epoch 300, LEO 0.3240 vs 0.3239; no
+                epoch differs by more than 1e-3). 3:3 does not: its LEO curve tracks 6119749_3 closely
+                (mean |difference| 0.0014, max 0.0036 over the 919 shared epochs; run-to-run GPU
+                nondeterminism), but it found LEO gains at epochs 790-870 that the original did not
+                (best 0.3296 at 818 vs 0.3281 at 718), so patience restarted and it selected 1415
+                instead of 718. The zero-env arm's seed 3 (6119752_3) also selected 1415. Per the plan,
+                both runs of the 3:3 corner are reported and the 2x2 is read from the new runs.
+              - Seen before any 2024 score: the stopping epoch follows the LEO split, not the
+                initialization (LEO seed 1: 296 / 300 for both inits; LEO seed 3: 1460 / 1415). And
+                with patience 200 on a flat LEO curve, a 0.0015 LEO difference moved the seed-3
+                stopping epoch by 700.
+
 ---
 
 ## 5. Code appendix (reference skeletons — adapt to live `config`/signatures)
