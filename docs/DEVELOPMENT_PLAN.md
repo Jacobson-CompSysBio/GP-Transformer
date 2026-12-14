@@ -1393,6 +1393,102 @@ Correction:   (2026-12-14, same day) This was not an untried method. Branch cov-
               attempt was missed because only the cv00 branch's history was searched; every
               branch and the archived AGENTS.md must be searched before calling a method untried.
 
+### 2026-12-14 — PARaBra on the year-ahead folds, and a fixed equal-weight ensemble rule  [PRE-REGISTERED; history only]
+Class:        model comparison on history (Part A, CPU) and ensemble design (Part B, ruled once
+              the transformer's year-ahead runs exist). Approved by the user on 2026-12-14 after
+              the two outcomes above.
+Why:          No validation built from past years predicts a new year's model ranking (the two
+              entries above), so a recipe cannot be justified by choosing on validation. A fixed
+              equal-weight average of two different kinds of model involves no choice: nothing is
+              fitted. Equal weights are the standard answer when the best single model changes
+              between periods and combination weights cannot be estimated reliably (the forecast
+              combination puzzle: Clemen 1989; Smith & Wallis 2009). Step 1 found the best model
+              family changing by year (boosting in 2018; kernel ridge and ridge + het in 2016 and
+              2022). In the 2024 competition (draft manuscript) the best pair of entries, averaged,
+              scored 0.458 against 0.437 for the best entry; the pair's errors correlated -0.36.
+              PARaBra, the winner, is MegaSEM: each environment a trait, a Gaussian marker
+              kernel, no environment inputs, and a new environment predicted from the past
+              environments of its state. It differs from the transformer in what it uses (no
+              weather) and how it borrows across environments (a genetic covariance).
+Prior use:    In August 2026 (branch mega-sem) PARaBra was reproduced in Python and scored on 2024:
+              0.4385 on all rows; its fixed equal-weight average with transformer 4968492 scored
+              0.4555. Those scores and the manuscript's are why PARaBra is the partner, a choice
+              informed by 2024 (EVALUATION_SPLIT.md §4 row 13, added with this entry). This entry
+              uses history only. 2024 is scored once, at the end, if Part B passes.
+Port:         utils/parabra.py (the model code of mega-sem 04c9054, committed there unreviewed;
+              unchanged here), scripts/parabra_year_ahead.py, tests/test_parabra.py.
+              - The 2024 recipe with year Y in place of 2024. Fit on the raw plot yields of every
+                year before Y, in the states of Y's environments. Plot yields are averaged per
+                hybrid and environment; a cell with a missing plot stays missing. Environments
+                need more than 100 hybrids and are z-scored. Kernel exp(-D / mean D) over all 5,899
+                genotyped hybrids (marker data only, as in the 2024 run). A row is predicted by
+                its hybrid's mean fitted score over its state's training environments.
+              - One addition that 2024 never needed: a state with no earlier environment gets the
+                mean over all fitted environments. This affects 2015 (KS, OH, SD: 3 environments,
+                1,401 rows), 2016 (AR, MI: 3, 1,383) and 2018 (SC: 1, 494). None in 2019-2022.
+              - Scored as the step-1 panel: the same rows (X_train / y_train of year Y), the same
+                new / all / known subsets, the same scorer (score_fold: per-environment PCC,
+                plot replicates averaged, undefined r = 0).
+              - Label-free facts, known before scoring. Training environments / fitted hybrids:
+                2015 20 / 851, 2016 43 / 1,676, 2018 91 / 2,161, 2019 113 / 3,071,
+                2020 103 / 3,286, 2022 179 / 4,432. Every fit converges.
+R0:           Before any year is scored, and with no 2024 yields read, the port fitted on
+              2014-2023 must reproduce August's 2024 predictions (j5319272 parabra_submission.csv):
+              within-environment r >= 0.99999 in every 2024 environment and largest absolute
+              difference <= 0.005 (prediction SD 1.9). Result: 247 environments, 4,939 hybrids and
+              99,347 cells as in August; largest difference 0.0011; lowest r 0.9999999. Passes.
+              Disclosed: the code behind August's run (utils/parabra.py hash 3b00f46...) is not
+              the code committed four days later (b325da9...), and it is lost. The tolerance first
+              coded, largest difference <= 1e-4, failed at 0.0011. The port differs from itself by
+              0.00097 between 1 and 8 BLAS threads (float32 kernel), so the check was restated as
+              above before any year was scored. A smoke run with yields shuffled within each
+              environment scored about 0 in every year.
+Part A:       PARaBra on the year-ahead folds. Nothing is chosen from it.
+              python scripts/parabra_year_ahead.py --output-dir data/results/parabra_year_ahead/v1
+              - Primary years 2018, 2020 and 2022: the forward folds fwd_Y, which the transformer
+                runs also use. 2015, 2016 and 2019 are reported.
+              - Reads per year, for new, all and known hybrids: macro env-PCC with a 95%
+                environment-bootstrap interval. Paired difference (environment bootstrap) vs
+                ridge + het (ridge_het_w1), ridge (ridge_l1) and Gaussian-kernel ridge (rbf_t1,
+                its closest single-environment relative). Rank among the 27 models.
+                First-stage h2 per environment.
+              - Expectation (before scoring). On new hybrids PARaBra is close to rbf_t1, within
+                0.03 in each primary year: an unseen hybrid's prediction comes from the same kind
+                of kernel. Borrowing across environments and state averaging should help most
+                where the hybrid or its relatives were tested. Expected: above ridge + het on all
+                rows in all three primary years, and on new hybrids in two of three. On 2024 (all
+                rows) PARaBra scored 0.4385 vs ridge + het 0.324 (row 7). That gap should be
+                smaller on the folds, which lack 2024's het spread.
+Part B:       Ruled once the transformer runs exist (step 2, GPU, not yet submitted).
+              - Members, per fold fwd_Y (Y = 2018, 2020, 2022):
+                P = PARaBra from Part A;
+                T = the frozen recipe under the LEO-free rule (2026-12-11 entry), trained on the
+                    years before Y: mean prediction over epochs 25-400 every 25 and seeds 1-3.
+              - Ensemble E = 0.5 z(P) + 0.5 z(T), z taken within each environment over the scored
+                rows. Equal weights, fixed now; nothing is fitted.
+              - Measured on new hybrids and on all rows (the 2024 target, 0.458, is on all rows).
+                best_Y = max(P_Y, T_Y), the member that wins fold Y, known only after scoring.
+              - PASS on a subset: the mean over the three folds of E_Y - best_Y is >= -0.005,
+                and E_Y - best_Y >= -0.03 in every fold. The fixed average then does as well as
+                knowing in advance which member wins each year. FAIL otherwise.
+              - Reported: E - P and E - T per fold with paired environment-bootstrap intervals;
+                the correlation of the members' within-environment errors; the environments
+                where E beats both members.
+              - Expectation: PASS is likelier on all rows than on new hybrids. In 2020 every
+                panel model scored <= 0.09 on new hybrids; if one member collapses there, the
+                average can lose more than 0.03 to the other.
+Actions:      - PASS on both subsets: the equal-weight ensemble, with T trained on all of
+                2014-2023, is scored on 2024 once (new ledger row) and frozen for the prospective
+                test. The frozen recipe alone is reported beside it.
+              - PASS on one subset only: reported; the user decides.
+              - FAIL: the members are reported separately; the frozen recipe stays the headline.
+              - Framing: a PASS makes the headline an ensemble of the transformer and PARaBra,
+                not the transformer alone. The neural-only plan drafted on branch mega-sem in
+                August (never adopted on main) ruled out blends with non-neural models. The
+                current AGENTS.md allows ensemble decisions. How to present it is the user's call.
+Cost:         Part A about 1 min on CPU. Part B needs the step-2 runs (three folds x three seeds of
+              the frozen recipe), which this entry does not submit.
+
 ---
 
 ## 5. Code appendix (reference skeletons — adapt to live `config`/signatures)
