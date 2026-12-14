@@ -1382,6 +1382,16 @@ Read:         The input shift between years is real: each year is perfectly sepa
               history. Per the Actions: kNNDM is not run. The paper reports expected performance
               over years with its spread, 2024 as one more year, and the env-input ablation as an
               effect that varies by year. How to present this is the user's call.
+Correction:   (2026-12-14, same day) This was not an untried method. Branch cov-shift-cv
+              (2026-03-05 to 03-09, commits 2569f7e, 2e6a26b, 9cb0d9f, 17bc74a "doesn't work")
+              already weighted 2023 validation environments toward 2024. It used kernel similarity
+              and logistic density-ratio weights on environment fingerprints, then added
+              genotype-diversity weighting, for transformer training and selection. This entry's
+              claim that a density ratio over these features "is new" is wrong. What is new here
+              is only the history-only judgement (cheap panel, pseudo-test years) and the
+              new-hybrid makeup features. The conclusion agrees with the March attempt. The prior
+              attempt was missed because only the cv00 branch's history was searched; every
+              branch and the archived AGENTS.md must be searched before calling a method untried.
 
 ---
 
