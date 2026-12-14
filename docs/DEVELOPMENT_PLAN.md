@@ -1156,6 +1156,87 @@ Read:         Near-inbred crosses at 2024's share do not reproduce 2024's het si
               year's yields. Per the Actions: step 4 runs on v1 under the all-three-folds rule;
               the split of 2024 with and without its 11 near-inbred crosses awaits the user.
 
+### 2026-12-14 — Can past years track a new year? Accuracy on the line across past years  [PRE-REGISTERED; CPU, history only]
+Class:        validation design, feasibility test. Step 1 of the literature-based plan agreed with
+              the user on 2026-12-14; methods we had not tried.
+Why:          The practice exams failed (entry above), and environment inputs do not predict how
+              strongly yield follows het in a held-out year (2026-12-14 check, history only:
+              out-of-year r about 0). Before building yet another validation set, test whether any
+              validation drawn from past years can track a new year at all. Miller et al. (ICML
+              2021, "Accuracy on the Line") show that across many models, accuracy on one
+              distribution often predicts accuracy on a shifted one, and that this fails for some
+              shifts. Here: does a model panel's ranking on earlier years predict its ranking on
+              the next new-panel year? Our earlier comparisons used four baselines and no formal
+              test.
+Design:       scripts/year_ahead_panel.py. Reads X_train and y_train only.
+              - Year-ahead folds for every past year with >= 100 new hybrids: train on every year
+                before Y, score year Y. New-panel years (>= half of the rows from hybrids first seen
+                that year; 2024: 88%) are 2015, 2016, 2018, 2020 and 2022; 2019 (20%) is scored
+                as a partial-panel year, descriptive only. 2018 / 2020 / 2022 are the v1 forward
+                folds.
+              - Panel of 26 cheap models, fixed here:
+                - Genotype only: het only, tester mean, GCA (shrunken tester + line means), additive
+                  marker ridge (lambda 0.01-100), additive + dominance ridge (2), ridge + het
+                  z-sums (w 0.5 / 1 / 2), genotype kNN (k 10 / 100), Gaussian-kernel ridge (2),
+                  gradient boosting on 20 genotype PCs + het (2).
+                - With environment inputs, each with a twin without them: reaction-norm ridge
+                  (ridge + genotype-PC x env-PC terms on its residuals, Jarquin et al. 2014; 2),
+                  ridge on hybrid means weighted by env-input similarity to each held-out env (2),
+                  ridge with same-site environments weighted 5x, gradient boosting plus 10 env PCs
+                  (2). These seven pairs are the cheap analogue of the env-input ablation.
+              - Score: macro env-PCC on each year's new hybrids, as 2024 is reported (undefined r
+                counts as 0); all hybrids descriptive.
+              - Validation for pseudo-test year Y: each model's mean score over the earlier
+                new-panel years, as a 2024 analyst would have it. Pseudo-test years are the
+                new-panel years with >= 2 earlier ones: 2018 (validated on 2015 + 2016), 2020
+                (+ 2018), 2022 (+ 2020).
+              - Ceiling: the same statistics between random halves of a pseudo-test year's
+                environments (median of 200 splits): what a validation from the same year achieves.
+                Validation's shortfall from the ceiling is the cost of the change of year.
+              - Check: the panel's copies of het only, tester mean, ridge and ridge + het must
+                reproduce the recorded v1 forward-fold scores within 1e-6, or the run stops.
+Measure:      python scripts/year_ahead_panel.py --output-dir data/results/year_ahead_panel/v1
+Rule:         On new hybrids, for each pseudo-test year Y in 2018, 2020, 2022:
+                rho_Y   Spearman rho over the 26 models between validation and year Y
+                ceil_Y  the same-year split-half rho
+                env     sign agreement, validation vs year Y, of the 7 env-input differences
+                        (21 cases over the three years; a coin flip passes >= 16 with p ~ 0.01)
+              UNINFORMATIVE if ceil_Y < 0.7 in any year: the panel's differences are within one
+              year's noise there. Otherwise
+              PASS     rho_Y >= 0.7 in all three years, and env agrees in >= 16 of 21 cases.
+              PARTIAL  rho_Y >= 0.7 in all three years; env agrees in < 16 of 21.
+              FAIL     rho_Y < 0.7 in any year.
+              Reported, not ruled on: bootstrap intervals for rho_Y (environments resampled), the
+              same-year ceiling for the env agreement, Pearson r and the fitted line (Miller's
+              diagnostic), the model validation would choose and its rank and regret in year Y,
+              rho with only the previous new-panel year as validation, rho with 2019 added, and
+              rho between every pair of scored years.
+Known limits: - Cheap models are not transformers. Tracking within this panel is necessary, not
+                sufficient, evidence that past years can rank transformer recipes.
+              - The three pseudo-test years share validation years (2015 and 2016 validate all
+                three), so they are not independent tests.
+              - Nothing here touches 2024 (no X_test, no y_test); no ledger row is needed.
+Expectation:  (stated before scoring) PARTIAL is likeliest. In the four v1 baselines the order of
+              model families held across years except het vs ridge, which flipped. The
+              env-input differences are probably small and may sit within one year's noise.
+Actions:      PASS: step 2. Importance-weighted validation (Sugiyama et al. 2007; weights from a
+              classifier separating the target year's rows from history, Pan et al. 2020) and
+              distance-matched folds (kNNDM, Linnenbrink et al. 2024), each judged on these same
+              pseudo-test years; a scheme is kept only if it matches or beats plain past-year
+              validation here. 2024 is scored once, at the end.
+              PARTIAL: past years can rank model families but cannot validate env-input choices
+              for a new year. The env-input ablation is reported as an expected effect over years
+              (mean and spread across year-ahead folds), not as a prediction for 2024. Step 2 is
+              tried only for the env contrasts (kNNDM in env-input space). If the env ceiling is
+              also below 16 of 21, env-input effects are within one year's noise and no validation
+              can settle them in a single year, 2024 included.
+              FAIL: plain past-year validation does not track a new year's ranking. Validation is
+              reported as expected performance over years with its spread, and 2024 as one year.
+              Step 2 is tried only if a classifier two-sample test (Rabanser et al. 2019) shows
+              the failing years differ from their history in their inputs, the only kind of
+              change that reweighting can repair (Ben-David et al. 2010).
+              UNINFORMATIVE: widen the panel before drawing any conclusion.
+
 ---
 
 ## 5. Code appendix (reference skeletons — adapt to live `config`/signatures)
