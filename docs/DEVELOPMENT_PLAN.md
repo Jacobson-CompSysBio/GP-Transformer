@@ -1135,6 +1135,26 @@ Actions:      PASS: step 4 runs on v2.
               exams behave like 2024. Step 4 runs on v1 under the all-three-folds rule, and the
               2024 report split with and without its 11 near-inbred crosses (needs the user's
               approval: it reads 2024 yields) becomes the account of the gap.
+Outcome:      (2026-12-14, after commit 0f328c5; data/results/reference_baselines/forward_panel_v2.)
+              FAIL: neither condition holds in any fold, nor on the mean.
+
+                new hybrids              fwd_2018   fwd_2020   fwd_2022   mean     2024
+                (a) het only - ridge     -0.039     -0.026     -0.080     -0.048   +0.188
+                (b) ridge + het - ridge  +0.016     +0.019     +0.023     +0.020   +0.204
+
+              - The 2015 part, near-inbred crosses at 2024's share: het only 0.104 [0.07, 0.14],
+                ridge 0.187-0.193, ridge + het 0.200-0.212, tester mean 0.07.
+              - Het's score per unit of within-env het SD is about 3.5 on the 2015 part (0.104 /
+                0.030) and about 7 on both 2024 (0.243 / 0.034) and fwd_2022's year part (0.154 /
+                0.023); about 2-2.5 on the 2018 and 2020 year parts. A rough, linear reading.
+              - Taking the 2015 panel out of training lowered ridge on the year parts' new hybrids
+                (v1 -> v2: 0.090 -> 0.048, 0.027 -> 0.005, 0.272 -> 0.226).
+Read:         Near-inbred crosses at 2024's share do not reproduce 2024's het signal: the 2015
+              panel has 2024's het spread but about half its het effect per unit of spread, and
+              2022 has 2024's effect per unit but not its spread. No past year has both, and the
+              strength of the het-yield relationship in a year cannot be matched without that
+              year's yields. Per the Actions: step 4 runs on v1 under the all-three-folds rule;
+              the split of 2024 with and without its 11 near-inbred crosses awaits the user.
 
 ---
 
