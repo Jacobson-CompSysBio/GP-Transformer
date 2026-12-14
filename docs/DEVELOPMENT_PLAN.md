@@ -955,6 +955,48 @@ Run log:      (2026-12-14, from the training logs and records before any 2024 sc
               - The in-sample monitor at epoch 1000 reads 0.345 / 0.365 / 0.374 / 0.362 / 0.345 (seeds
                 1-5). Being in training, it says nothing about generalization; its early-stop trigger
                 fired only for seed 1 (epoch 550), which MIN_EPOCHS overrode as designed.
+Outcome:      (2026-12-14; scripts/analyze_full_data.py --job 6156679 -> data/results/full_data/6156679.)
+              2024 macro env-PCC [95% environment-bootstrap interval]:
+
+                                                   new                    all                    known
+                full-data average (5 seeds x 16)   0.322 [0.290, 0.353]   0.403 [0.371, 0.434]   0.624
+                full-data average, seeds 1-3       0.315                  0.401                  0.624
+                LEO-selected ensemble (6119749)    0.314 [0.281, 0.345]   0.396 [0.365, 0.425]   0.615
+                LEO-selected single runs, mean     0.284                  0.368                  0.597
+                ridge + het / het only             0.260 / 0.243          0.324 / 0.201          0.474 / 0.139
+
+              - R1: full-data average - LEO-selected ensemble on new hybrids +0.008 [+0.000, +0.018],
+                better in 12 of 22 environments -> no clear difference (the bar was +0.02). Seeds 1-3
+                only: +0.002 [-0.008, +0.011]. All rows +0.007 [+0.000, +0.014]; known +0.009
+                [-0.002, +0.021].
+              - R2: seed SD of single-checkpoint new-hybrid PCC 0.031 / 0.022 / 0.016 at epochs 150 /
+                300 / 1000 (split x init cells 0.018 / 0.043 / 0.045) -> by the rule, removing the LEO
+                split removed most of the late spread. Not at epoch 150, and an SD over five runs is
+                itself uncertain by about a third.
+              - R3: the seed-mean new-hybrid PCC rises to 0.309 by epoch 125 and stays at 0.297-0.310
+                through epoch 1000 (150 -> 1000: -0.011). Per seed -0.050, +0.028, -0.026, -0.006,
+                -0.001 -> 2 of 5 lose >= 0.02: the decline does not replicate. Best fixed epochs 100,
+                700, 125, 250, 275.
+              - R4: Spearman over epochs with the seed-mean new-hybrid PCC: agreement between seeds
+                -0.27 (+0.69 on the split x init runs), heterozygosity -0.50. Neither label-free signal
+                holds up.
+              - Descriptive: averaging the five seeds adds 0.009-0.023 (mean 0.018) on new hybrids at
+                every epoch, and the LEO-selected ensemble beats its own single runs by 0.029. On the
+                same data the seeds differ persistently: from epoch 200 on, seed 2 is lowest at 93% of
+                checkpoints (mean 0.278) and seed 4 highest at 93% (mean 0.325).
+Read:         Trained on every environment with no checkpoint selected, the recipe matches the
+              LEO-selected checkpoints on 2024 to within 0.01 on every subset, once both are averaged
+              over seeds: LEO's choice of epoch adds nothing measurable. The steep post-150 decline of
+              the split x init runs does not recur with full data, so it is not a general property of
+              training, and the calibration-off follow-up is not triggered. What remains is run-level
+              variance: on identical data some seeds are better at every checkpoint. No checkpoint
+              rule removes that, and seed averaging does.
+              For alignment: validation is not needed to pick checkpoints, and cannot pick seeds. What
+              is left for it is ranking recipes, and any recipe comparison needs seed-averaged results,
+              because single runs differ by 0.02-0.05 from run variance alone.
+              Per the Actions (R1 no clear difference, R2 less late spread): prefer the LEO-free rule
+              for development comparisons. The headline stays the frozen recipe unless the user
+              decides otherwise.
 
 ---
 
