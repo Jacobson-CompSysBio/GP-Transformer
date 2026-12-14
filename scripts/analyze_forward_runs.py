@@ -243,7 +243,7 @@ def main() -> None:
                                 "best_other_score": float(row.drop("transformer").max()),
                                 **{ref: float(row[ref]) for ref in REFERENCES}}
         print(f"\n{subset}:")
-        print(pd.DataFrame(r4[subset]).T.to_string(float_format="%.3f"))
+        print(pd.DataFrame(r4[subset]).T.infer_objects().to_string(float_format="%.3f"))
     summary["r4"] = r4
     write_json(out / "summary.json", summary)
     write_json(out / "manifest.json", {"created_utc": utc_now(), "git": git_state(), "invocation": invocation()})
