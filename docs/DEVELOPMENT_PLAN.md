@@ -1236,6 +1236,51 @@ Actions:      PASS: step 2. Importance-weighted validation (Sugiyama et al. 2007
               the failing years differ from their history in their inputs, the only kind of
               change that reweighting can repair (Ben-David et al. 2010).
               UNINFORMATIVE: widen the panel before drawing any conclusion.
+Outcome:      (2026-12-14, after commit 240f4ae; data/results/year_ahead_panel/v1.) UNINFORMATIVE
+              by the rule: 2020's same-year ceiling is 0.42. The panel's copies of the four
+              reference baselines reproduce the record (largest gap 2.7e-15).
+
+                new hybrids                      2018                2020                2022
+                validation years                 2015-16             2015-16, 2018       2015-16, 2018, 2020
+                rho [95% env bootstrap]          0.19 [-0.02, 0.35]  0.15 [-0.11, 0.59]  0.66 [0.61, 0.73]
+                same-year ceiling                0.83                0.42                0.97
+                env contrasts agreeing           4 / 7               0 / 7               7 / 7
+                validation's pick: rank, regret  10th, 0.071         3rd, 0.018          2nd, 0.008
+                rho, previous panel year only    0.21                0.14                0.06
+
+              - Env contrasts: 11 of 21 agree (a coin flip); between halves of the same year, 17.
+                In 2020 validation favoured env inputs in all 7 pairs and the year disfavoured all 7.
+              - In 2020 every model scores <= 0.09 on new hybrids (ridge 0.027): the year cannot
+                rank them.
+              - All hybrids (descriptive): rho 0.53 / 0.49 / 0.59, ceilings 0.81 / 0.77 / 0.92.
+                Informative in every year, below 0.7 in every year.
+              - Year-to-year rho on new hybrids, all 15 pairs of scored years: -0.11 to 0.72.
+                2018 agrees with no other year above 0.28.
+              - Settings do not carry over. The best ridge penalty is 1 in 2015 / 2016 / 2019 / 2020,
+                0.1 in 2018 and 10 in 2022. The best het weight is 0.5, 1 or 2 depending on the year.
+              - Exploratory (after seeing results; not ruled on):
+                - Without the 4 boosting models: rho 0.52 / 0.20 / 0.71. Boosting ranks 1st-3rd in
+                  2018 and 15th-22nd in 2016 and 2019.
+                - Without the five weakest models (tester mean, GCA, kNN 100, ridge lambda 100, het
+                  only; listed after seeing results): rho -0.45 / 0.18 / 0.51. Among competitive
+                  models, 2018 reverses the earlier years' order.
+Read:         The rule's call is UNINFORMATIVE, and its action is to widen the panel.
+              Flaw in the rule's ordering: one year that cannot rank models (2020) vetoes the call,
+              although both years that can rank them fall below 0.7: 2018 far below (0.19 against a
+              ceiling of 0.83), 2022 just below (0.66 against 0.97). A rule that set uninformative
+              years aside and decided on the rest would read FAIL. This is noted, not used to
+              relabel.
+              A wider panel could raise 2020's ceiling only by adding models that differ more,
+              which raises rho as well. It cannot change 2018.
+              What the history shows:
+              (1) On new hybrids, model rankings are largely specific to the year. Past years
+                  predicted the next year's ranking in none of three tries, and 2022 came closest.
+              (2) Env-input effects can be resolved within a year, but their direction does not
+                  carry over to the next year. The env-input ablation cannot be validated on past
+                  years as a prediction for one new year.
+              (3) Among competitive models, the order can reverse (2018), as LEO selection did for
+                  transformers (4 of 5 cohort folds).
+              The next step awaits the user.
 
 ---
 
