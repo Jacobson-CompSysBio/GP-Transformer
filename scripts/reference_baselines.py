@@ -212,7 +212,13 @@ def main(argv: list[str] | None = None) -> int:
                 preds = predict_baselines(fold_train, fold_held, G, names, args.lam, args.center)
                 for name, pred in preds.items():
                     frames[name].append(prediction_frame(fold_held, pred, str(fold_id)))
-                all_scores += score_set(set_name, str(fold_id), fold_held, preds, {"all": None}, scoring)
+                # folds that hold out both new and known hybrids (year-ahead folds) are also scored by
+                # subset, as 2024 is; all-new folds (cohort, known-tester) keep their single "all" row
+                novel = ~fold_held["Hybrid"].isin(set(fold_train["Hybrid"]))
+                subsets = {"all": None}
+                if novel.any() and (~novel).any():
+                    subsets.update({"new": novel, "known": ~novel})
+                all_scores += score_set(set_name, str(fold_id), fold_held, preds, subsets, scoring)
                 print(f"[INFO] scored {set_name}/{fold_id}: {len(fold_held):,} rows", flush=True)
             target = out / set_name
             target.mkdir(parents=True, exist_ok=True)

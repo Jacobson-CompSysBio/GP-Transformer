@@ -998,6 +998,76 @@ Read:         Trained on every environment with no checkpoint selected, the reci
               for development comparisons. The headline stays the frozen recipe unless the user
               decides otherwise.
 
+### 2026-12-14 — Year-ahead new-panel folds: construction and reference baselines  [DIAGNOSTIC; no 2024 yields, no model]
+Class:        measurement (validation design). Step 1 of aligning validation with 2024 (Read of
+              the 2026-12-11 entry: validation is still needed to rank recipes on held-out data).
+Motivation:   The existing folds were never year-ahead. Cohort CV00 trains on earlier and later
+              years and validates on new hybrids only; known-tester folds train on all other years.
+              LEO validation is ~100% known hybrids. 2024 is a later year with 88% new hybrids.
+              G2F brings in a new hybrid panel every other year, so three past years share that
+              shape. Share of rows whose hybrid is unseen in any earlier year:
+              2015 0.71, 2016 0.76, 2017 0.04, 2018 0.88, 2019 0.20, 2020 0.84, 2021 0.00,
+              2022 0.87, 2023 0.00, 2024 0.88.
+Built:        scripts/build_forward_folds.py -> data/results/forward_panel_cv/v1 (assignments.csv.gz,
+              folds.csv, manifest.json; ids and environments only). For Y in {2018, 2020, 2022}, fold
+              fwd_Y trains on every row from years < Y and validates on every row of year Y; later
+              years are left out. scripts/reference_baselines.py now also scores new/known subsets
+              for any fold that holds out both, as it does for 2024 (cohort and known-tester outputs
+              are unchanged) -> data/results/reference_baselines/forward_panel_v1.
+              A fwd_2015 fold was not built: it would train on 2014 alone (9,673 rows).
+Fold shape:   (label-free; the last column is the 2024 task, described the same way)
+
+                                        fwd_2018        fwd_2020           fwd_2022     2024
+                training rows / envs    42,509 / 89     79,001 / 141       109,712/187  143,050 / 238
+                validation rows / envs  18,855 / 27     13,728 / 22        16,148 / 25  9,486 / 22
+                new-hybrid row share    0.875           0.843              0.868        0.876
+                new hybrids' testers    LH195, PHT69    PHZ51, PHP02, PHK76  LH244      PHP02, LH287
+                ... tester seen before  0.64            1.00               0.00         0.55
+                ... line seen before    0.04            0.08               0.19         0.08
+                validation sites seen   0.87            0.96               1.00         0.96
+                within-env het SD, new  0.018           0.018              0.023        0.034
+
+Findings:     Macro env-PCC [95% environment-bootstrap interval]. The 2024 column repeats the
+              2026-11-11 numbers; nothing on 2024 was rescored.
+
+                new hybrids        fwd_2018              fwd_2020              fwd_2022              2024
+                  ridge + het      0.096 [0.06, 0.13]    0.066 [0.02, 0.11]    0.286 [0.24, 0.33]    0.260
+                  ridge            0.090 [0.05, 0.13]    0.027 [-0.01, 0.06]   0.272 [0.23, 0.32]    0.056
+                  het only         0.044 [-0.02, 0.10]   0.063 [0.01, 0.13]    0.167 [0.13, 0.20]    0.243
+                  tester mean      -0.059                0.019                 0 (one tester)        -0.101
+                known hybrids
+                  tester mean      0.315                 0.385                 0.474                 0.532
+                  ridge            0.325                 0.294                 0.432                 0.471
+                  ridge + het      0.335                 0.286                 0.413                 0.474
+                  het only         0.050                 0.065                 0.152                 0.139
+                all rows
+                  ridge + het      0.123                 0.085                 0.312                 0.324
+
+              1. Matched: the new-hybrid share (0.84-0.88 vs 0.88); the gap between new and known
+                 hybrids for the genomic baselines; tester identity carrying the known hybrids (tester
+                 mean >= ridge on known, useless on new) in every fold, as on 2024.
+              2. Not matched: heterozygosity. On 2024 new hybrids het alone scores 0.243 and beats
+                 ridge by 0.19; on the folds it scores 0.04-0.17 and beats ridge only in 2020 (by
+                 0.04). 2024's new hybrids are more varied in het: within-env het SD 0.034 vs
+                 0.018-0.023, and 1.2% fall below the 5th percentile of earlier hybrids (0.1-0.6% in
+                 the folds). Of the past years only 2015 is as varied (0.033), and that year's
+                 known-tester fold is also where het alone scores highest (0.200). Het spread is a
+                 genotype property, so it can be read off 2024 without yields.
+              3. The folds differ from each other in ways 2024 combines: 2018 has the smallest
+                 training set and a partly unseen tester; 2020's testers were all seen before and
+                 ridge fails on new hybrids as on 2024 (0.027 vs 0.056); 2022 has one entirely unseen
+                 tester (LH244), so tester-level signal is undefined, and its genomic baselines are
+                 strongest (ridge 0.272).
+Read:         The folds reproduce 2024's task shape (later year, mostly new hybrids, known hybrids
+              carried by the tester) but not 2024's het spread, which no year-ahead fold has. Any part
+              of a recipe's 2024 score that comes from het will be smaller on the folds. They can
+              rank recipes on the shared structure; they cannot be expected to reproduce 2024's
+              level. Whether recipe contrasts carry over is the step 2 question.
+Next:         Step 2, not yet pre-registered: the frozen recipe under the LEO-free rule on each fwd
+              fold, three seeds, validation scored at fixed epochs. It asks whether contrasts already
+              measured on 2024 recur on the folds: transformer vs ridge + het on new hybrids, the
+              seed-averaging gain, and the shape of the epoch curve.
+
 ---
 
 ## 5. Code appendix (reference skeletons — adapt to live `config`/signatures)
