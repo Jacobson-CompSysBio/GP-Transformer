@@ -1488,6 +1488,60 @@ Actions:      - PASS on both subsets: the equal-weight ensemble, with T trained 
                 current AGENTS.md allows ensemble decisions. How to present it is the user's call.
 Cost:         Part A about 1 min on CPU. Part B needs the step-2 runs (three folds x three seeds of
               the frozen recipe), which this entry does not submit.
+Outcome A:    (2026-12-14, after commit 0192494; data/results/parabra_year_ahead/v1; R0 passed
+              again in the run.) Macro env-PCC [95% environment-bootstrap interval]; differences
+              are PARaBra minus the model, paired by environment.
+
+                                         fwd_2018              fwd_2020              fwd_2022              mean
+                new hybrids
+                  PARaBra                0.076 [0.03, 0.12]    0.041 [-0.01, 0.10]   0.246 [0.20, 0.30]    0.121
+                  rank of 27             18                    12                    13
+                  - ridge + het          -0.020 [-0.05, 0.02]  -0.025 [-0.11, 0.05]  -0.040 [-0.07, -0.02]
+                  - ridge                -0.014                +0.014                -0.027 [-0.05, -0.00]
+                  - Gaussian-kernel      -0.030                -0.029                -0.049 [-0.07, -0.02]
+                all rows
+                  PARaBra                0.103 [0.06, 0.14]    0.119 [0.05, 0.18]    0.297 [0.25, 0.35]    0.173
+                  rank of 27             22                    4                     14
+                  - ridge + het          -0.021                +0.034                -0.015
+                known hybrids
+                  PARaBra (rank)         0.328 (18)            0.410 (1)             0.501 (4)
+                  - ridge + het          -0.008                +0.124 [0.06, 0.20]   +0.087 [0.02, 0.16]
+
+              - Forward-fold means for comparison: new hybrids ridge + het 0.149, ridge 0.130,
+                Gaussian-kernel ridge 0.157; all rows 0.174, 0.173, 0.208.
+              - Reported years 2015 / 2016 / 2019: new hybrids 0.168 (5th) / 0.217 (14th) /
+                0.136 (14th); all rows 0.201 / 0.225 / 0.181.
+              - Expectations: within 0.03 of the Gaussian-kernel ridge on new hybrids in 2018
+                (-0.030) and 2020 (-0.029), not in 2022 (-0.049). Above ridge + het on all rows in
+                1 of 3 primary years (expected 3), and on new hybrids in 0 of 3 (expected 2). The
+                gap to ridge + het on all rows is +0.11 on 2024 and -0.001 on the fold mean:
+                smaller, as expected, but gone rather than reduced.
+              - On known hybrids PARaBra's rank rises with years of history: 22nd, 22nd, 18th,
+                6th, 1st and 4th of 27 from 2015 to 2022.
+              - Median first-stage h2 over the training environments: 0.23 (2018), 0.15 (2020),
+                0.15 (2022); range 0.01-0.59.
+              - Exploratory, after the above: Part B's rule applied with each of the 26 panel
+                models in place of the transformer (exploratory_pairs.py / .csv in the output
+                directory). Averaging with PARaBra met the rule for 25 of 26 partners on new
+                hybrids and 23 of 26 on all rows. With the strongest partners the average beat
+                the better member on the fold mean: with the Gaussian-kernel ridge by +0.003 (new)
+                and +0.008 (all), with ridge + het by +0.007 and +0.016, and with the
+                environment-input boosting model (hgb_env_l15) by +0.001 and +0.001. The
+                failures are partners much weaker than PARaBra (ridge at lambda 0.01 on new; ridge
+                at lambda 100, het alone and 100-NN on all rows). The panel models are not the
+                transformer, so this does not stand in for Part B.
+Read A:       PARaBra's 2024 strength does not show in past years. Over history it is a middle
+              model of the panel on new hybrids, below ridge + het in every primary year. On all
+              rows it is level with ridge + het; on 2024 it beat it by 0.11. As with the panel in
+              step 1, a model's standing on 2024 does not follow from its standing over history.
+              Where PARaBra is strong is known hybrids once there are many years behind them
+              (2020: best of 27). That fits its design: it borrows a tested hybrid's results
+              across environments.
+              A weaker model can still add to an average: the exploratory pairs met Part B's rule
+              with nearly every partner. Part B stays as pre-registered; this makes a PASS
+              plausible but does not replace it. Next: the transformer runs on fwd_2018,
+              fwd_2020 and fwd_2022 (step 2: frozen recipe, LEO-free rule, three seeds; GPU), which
+              need the user's approval.
 
 ---
 
