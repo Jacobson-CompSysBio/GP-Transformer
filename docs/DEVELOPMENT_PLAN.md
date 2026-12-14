@@ -1281,6 +1281,77 @@ Read:         The rule's call is UNINFORMATIVE, and its action is to widen the p
               (3) Among competitive models, the order can reverse (2018), as LEO selection did for
                   transformers (4 of 5 cohort folds).
               The next step awaits the user.
+Correction:   (2026-12-14, same day) "Env contrasts ... a coin flip" holds for the 21 cases
+              together, but not year by year. Same-year ceilings for the 7 env contrasts are 7 /
+              5 / 6 (2018 / 2020 / 2022). In the two years that can rank models, the contrasts
+              agree 11 of 14 across years. The failure is 2020: it reverses all 7, while its
+              halves agree on 5.
+
+### 2026-12-14 — Reweighting past environments toward the new year  [PRE-REGISTERED; CPU, history only]
+Class:        validation design. Step 2a of the literature-based plan, approved by the user on
+              2026-12-14 after the outcome above.
+Why:          Plain past-year validation fell short in both years that can rank models (2018 rho
+              0.19, 2022 0.66). Importance-weighted validation (Sugiyama, Krauledat & Mueller,
+              JMLR 2007) corrects validation for differences in the inputs between validation and
+              test: it weights each validation case by how much more likely its inputs are under
+              the test distribution. It cannot correct a change in how yield depends on the inputs
+              (Ben-David et al. 2010). If it lifts tracking, the step-1 shortfall was input shift
+              and can be repaired; if not, the shortfall is the kind no unlabelled method repairs.
+              We have matched composition by hand before (2026-11-30 gate, the v2 practice exams).
+              A density ratio estimated from all of these features together is new.
+Design:       scripts/reweighted_validation.py, on step 1's per-environment scores
+              (data/results/year_ahead_panel/v1).
+              - Unit: an environment of an earlier new-panel year (the step-1 validation pool).
+              - Features, label-free:
+                - weather and soil: the first 5 PCs of the 702 inputs, over the pool and target
+                  environments;
+                - the environment's new hybrids (unseen before its own year): number, mean and SD
+                  of het, share with a tester seen before, share with a line seen before, number of
+                  testers, and closeness to earlier hybrids (median over new hybrids of the mean
+                  of their top 5 marker correlations).
+              - Weights: w = P(target | x) / P(pool | x) x n_pool / n_target. P comes from an L2
+                logistic regression (C = 1, standardized features), out-of-fold over 5 folds, so no
+                environment is weighted by a classifier that saw it (Bickel et al. 2007; Pan et al.
+                2020, adversarial validation).
+              - Weighted validation: sum w^lam r_e / sum w^lam, with r_e the model's PCC on
+                environment e's new hybrids. lam = 0.5 is ruled. 0 (plain mean over environments),
+                0.25 and 1 (full weighting) are reported. Flattening trades bias for variance
+                (Shimodaira 2000; Sugiyama et al. 2007).
+              - Label-free properties, known before scoring (the weights use no yields):
+                - the classifier separates every target year from its pool perfectly (out-of-fold
+                  AUC 1.00), i.e. a classifier two-sample test (Rabanser et al. 2019) finds a
+                  clear input shift each time, led by tester makeup;
+                - effective environments at lam 0.5: 33.8 of 44 (2018), 49.8 of 71 (2020), 45.1 of
+                  93 (2022);
+                - weight share for 2022: 2018 envs 0.47, 2015 0.21, 2016 0.19, 2020 0.13.
+                Separation is perfect, so the target lies outside the pool's support. The weights
+                are then an extrapolation by the logistic model, and IWCV's guarantee (support
+                overlap) does not hold.
+Measure:      python scripts/reweighted_validation.py --output-dir data/results/reweighted_validation/v1
+Rule:         Decided on the informative pseudo-test years, those with step-1 same-year ceiling
+              >= 0.7: 2018 and 2022. This fixes step 1's ordering flaw by stating, before scoring,
+              that 2020 (ceiling 0.42) is reported, not ruled on.
+              PASS  for 2018 and 2022: weighted rho >= 0.7 and effective environments >= 5; and
+                    env contrasts agree in >= 11 of 14 cases (>= 0.75). Plain validation already
+                    gave 11 of 14.
+              FAIL  otherwise.
+              Reported, not ruled on: rho for every lam, a bootstrap interval for rho (target
+              environments resampled), 2020, the model validation picks with its rank and regret,
+              and the weight share per pool year.
+Expectation:  (stated before scoring) FAIL is likelier. The weights are fairly flat and move weight
+              between whole years. 2018 needs rho to rise from 0.19 to 0.7, and step 1 found the
+              order of competitive models reversed there. 2022 could cross (0.66 plain; 0.71 with
+              2019 added).
+Actions:      PASS: importance weighting makes past years track a new year. Weights for 2024 come
+              from 2024's inputs (label-free, X_test genotypes and env inputs; a label-free use,
+              no ledger row). The transformer recipes are compared on weighted year-ahead
+              validation. 2024 is scored once, at the end.
+              FAIL: neither plain nor importance-weighted past-year validation predicts a new
+              year's model ranking for this panel. kNNDM, also a matching method for input
+              shift, is not run. The paper reports performance as expected over years (mean and
+              spread across year-ahead folds), 2024 as one more year, and the env-input ablation
+              as an effect that varies by year, citing this test and Ben-David et al. 2010 for
+              why no validation is claimed to predict 2024.
 
 ---
 
