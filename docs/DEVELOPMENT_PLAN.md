@@ -941,6 +941,21 @@ Cost:         Five runs to epoch 1000 on 4 nodes, about 3 h each (17% more train
 2024 labels:  5 x 22 scorings, EVALUATION_SPLIT.md §4 row 12. Smoke job 6156635 (5 epochs, one node,
               seeds 1 and 3) also scored 2024 for throwaway models.
 
+Submitted 2026-12-11 as job `6156679` (extended, 4 nodes, commit d822160, clean tree). It ran
+2026-12-12 11:07 to 12-13 04:37 (17.5 h; about 3 h 04 min of training per seed).
+
+Run log:      (2026-12-14, from the training logs and records before any 2024 score was opened.)
+              All five runs completed and trained to epoch 1000: no NaN, NCCL, OOM, traceback or
+              failed-eval lines (stderr holds only the amdsmi initialization warning), 110 of 110 2024
+              evaluations written.
+              - R0(a) passes for all five (check_run_against_split.py OK: 143,050 training rows in 238
+                environments, LEO environments as frozen, commit d822160 clean, y_test unread).
+              - R0(b) passes: 22 fixed checkpoints (25-1000) scored for every run.
+              - R0(c) passes: seed 1 starts from 55d4598c..., seed 3 from e0d2076b..., as in 6135835.
+              - The in-sample monitor at epoch 1000 reads 0.345 / 0.365 / 0.374 / 0.362 / 0.345 (seeds
+                1-5). Being in training, it says nothing about generalization; its early-stop trigger
+                fired only for seed 1 (epoch 550), which MIN_EPOCHS overrode as designed.
+
 ---
 
 ## 5. Code appendix (reference skeletons — adapt to live `config`/signatures)
