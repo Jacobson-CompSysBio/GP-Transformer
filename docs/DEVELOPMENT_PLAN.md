@@ -1068,6 +1068,74 @@ Next:         Step 2, not yet pre-registered: the frozen recipe under the LEO-fr
               measured on 2024 recur on the folds: transformer vs ridge + het on new hybrids, the
               seed-averaging gain, and the shape of the epoch curve.
 
+### 2026-12-14 — 2024-like practice exams: year-ahead folds plus the 2015 panel  [PRE-REGISTERED; CPU, no 2024 yields]
+Class:        validation design. Steps 1-3 of the plan agreed with the user on 2026-12-14
+              (step 4, the environmental-input ablation on these exams, follows the outcome).
+Why:          Every earlier holdout, including the composition-matched 2018/2020 check of
+              2026-11-30, missed 2024's heterozygosity signal (2026-12-09 review). Label-free
+              findings since then:
+              - 2024's het spread comes from 11 near-inbred new hybrids (het < 0.30, as low as
+                0.06; lines nearly identical to tester PHP02 or LH287), present in all 22
+                environments. 2016-2022 have 0-3 such hybrids per year. Without het < 0.36 rows,
+                2024's within-family het SD is 0.015, the folds' 0.009-0.013.
+              - Only 2014 (211) and 2015 (25) have many. In those years (training yields) they
+                yield below their family (within-env z -0.36 and -1.11) and raise het's
+                within-family r with yield (0.068 -> 0.194 and 0.111 -> 0.155).
+              - Genomic closeness of new hybrids to earlier hybrids is already matched: median
+                top-5 r 0.52 in 2024 vs 0.48 / 0.51 / 0.39 (2018 / 2020 / 2022).
+Design:       (label-free; built before this entry was committed)
+              - Step 1: fwd_2018 / 2020 / 2022 as in the entry above. Their layout already matches
+                2024: only one tester family has >= 25% of an environment's new hybrids in 74% / 77% /
+                100% of environments (2024: 73%), so no rows are filtered.
+              - Step 2: every fold also holds out 2015's new panel (822 hybrids first seen in
+                2015). All their rows leave training, in every year; their 2015 rows are validated
+                as part "near_inbred_2015". Near-inbred hybrids are subsampled (seed 0) to their
+                share among 2024's new hybrids (11 of 959, 1.15%): 9 of 25 validated; the other
+                16 are neither trained on nor validated.
+              - Change from the plan as agreed in conversation, which named only 2015's LH195 and
+                LH198 families: those hold 83 hybrids, 23 of them near-inbred (28%); at 2024's
+                share that leaves about one near-inbred hybrid, so the whole panel is used.
+              Built: scripts/build_forward_folds.py --near-inbred-year 2015 ->
+              data/results/forward_panel_cv/v2 (v1 rebuilds byte-identical).
+
+                                     fwd_2018        fwd_2020        fwd_2022        2024
+                training rows, v2 (v1)           31,829 (42,509) 68,210 (79,001) 98,103 (109,712) 143,050
+                year part: envs / new hybrids    27 / 929        22 / 1,146      25 / 513        22 / 959
+                2015 part: envs / new hybrids    22 / 806 (same rows in every fold)
+                near-inbred share of new hybrids, year / 2015 part   0.001 / 0.011   0 / 0.011   0.006 / 0.011   0.0115
+                within-env het SD, new, year / 2015 part             0.018 / 0.030   0.018 / 0.030   0.023 / 0.030   0.034
+                tester seen, new, year / 2015 part                   0.64 / 1.00     0.64 / 1.00     0.03 / 1.00     0.55
+                line seen, new, year / 2015 part                     0.04 / 0.52     0.10 / 0.53     0.14 / 0.54     0.08
+
+Known gaps:   (fixed before scoring)
+              - Lines: 52% of the 2015 part's rows have a line seen in training (crossed to another
+                tester), vs 8% in 2024. Holding those lines out would remove 54% of fwd_2018's
+                training and 119 of 2014's 211 near-inbred crosses, the only ones left to learn
+                from. Expected to favour ridge on the 2015 part, i.e. against the rule below.
+              - The 2015 part has about 13 testers per environment (2024: 1-2), and its
+                environments are partly in training through 2015's other hybrids.
+              - Only the 2015 part's environments hold near-inbred crosses; in 2024 all do.
+              - Removing the panel takes about 10.7k training rows from every fold, makes PHP02 an
+                unseen tester in fwd_2020 (year part 0.996 -> 0.643 seen), and turns 2015-panel
+                hybrids that recur in later years (mostly checks) into new hybrids.
+Measure:      scripts/reference_baselines.py --skip-2024 --fold-set forward_panel_v2=<v2
+              assignments> -> data/results/reference_baselines/forward_panel_v2. Macro env-PCC on
+              each fold's new hybrids, both parts together; each part separately is descriptive.
+Rule:         Compared with 2024's recorded baselines (2026-11-11 entry); nothing new is scored on
+              2024. A fold behaves like 2024 if, on its new hybrids,
+                (a) het only - ridge > 0                 (2024: +0.188)
+                (b) ridge + het - ridge >= 0.10          (2024: +0.204)
+              PASS: (a) and (b) hold in all three folds. PARTIAL: they hold on the mean of the
+              three folds but not in each. FAIL: otherwise.
+Expectation:  (stated before scoring) FAIL or PARTIAL is likelier. The v1 year parts gave (b) =
+              0.006 / 0.039 / 0.014, so (b) needs a gain of roughly 0.15-0.2 from the 2015 part.
+Actions:      PASS: step 4 runs on v2.
+              PARTIAL: report; the user chooses v1 or v2 for step 4.
+              FAIL: near-inbred crosses at 2024's share, as history supplies them, do not make the
+              exams behave like 2024. Step 4 runs on v1 under the all-three-folds rule, and the
+              2024 report split with and without its 11 near-inbred crosses (needs the user's
+              approval: it reads 2024 yields) becomes the account of the gap.
+
 ---
 
 ## 5. Code appendix (reference skeletons — adapt to live `config`/signatures)

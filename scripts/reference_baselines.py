@@ -218,6 +218,13 @@ def main(argv: list[str] | None = None) -> int:
                 subsets = {"all": None}
                 if novel.any() and (~novel).any():
                     subsets.update({"new": novel, "known": ~novel})
+                # folds whose validation has several parts (build_forward_folds.py v2: the held-out
+                # year and a held-out earlier panel) are also scored on each part's new hybrids
+                if "component" in fold.columns:
+                    parts = pd.Series(fold.loc[fold["role"] == "validation", "component"].to_numpy(),
+                                      index=fold_held.index)
+                    if parts.nunique() > 1:
+                        subsets.update({f"new_{part}": novel & (parts == part) for part in parts.unique()})
                 all_scores += score_set(set_name, str(fold_id), fold_held, preds, subsets, scoring)
                 print(f"[INFO] scored {set_name}/{fold_id}: {len(fold_held):,} rows", flush=True)
             target = out / set_name
