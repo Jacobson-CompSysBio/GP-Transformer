@@ -1543,6 +1543,87 @@ Read A:       PARaBra's 2024 strength does not show in past years. Over history 
               fwd_2020 and fwd_2022 (step 2: frozen recipe, LEO-free rule, three seeds; GPU), which
               need the user's approval.
 
+### 2026-12-14 — The frozen recipe on the year-ahead folds  [PRE-REGISTERED; GPU; history only]
+Class:        measurement: the paper recipe's accuracy across years (step 2 of the forward-fold
+              plan). Approved by the user on 2026-12-14.
+Decision:     (user, 2026-12-14) The model stays neural-only. Part B of the entry above (the
+              PARaBra + transformer average) is withdrawn. PARaBra is reported as a non-neural
+              reference.
+Why:          No past-year validation predicts a new year's model ranking (the reweighting and
+              accuracy-on-the-line entries), so the paper reports each model across years under
+              one protocol, with 2024 as one more year. The frozen recipe is the one model without
+              year-ahead scores. PARaBra's 2024 edge over ridge + het did not show on past years
+              (entry above). Whether the transformer's does is open: on 2024 new hybrids the
+              full-data average of seeds 1-3 scored 0.315 against ridge + het 0.260 (+0.055).
+Design:       configs/paper_recipe_v1_forward.env on top of the frozen recipe, run in one 4-node
+              extended job by paper_2024_cells.slurm.
+              - Folds fwd_2018, fwd_2020, fwd_2022 (data/results/forward_panel_cv/v1): train on
+                every row of the years before Y; score every row of year Y.
+              - Seeds 1-3 (training seed = LEO seed), in seed-major order, so a walltime cut
+                loses whole seeds, not folds: CELLS="1:1:fwd_2018 1:1:fwd_2020 1:1:fwd_2022
+                2:2:fwd_2018 ... 3:3:fwd_2022".
+              - The LEO-free rule of the 2026-12-11 entry. FULL_DATA=True keeps each fold's inner
+                LEO environments in training as an in-sample monitor; no checkpoint is selected.
+                Training ends at epoch 400 (NUM_EPOCHS = MIN_EPOCHS = 401). The averaging window,
+                25-400, is the recipe's cosine horizon, min(2 x 200, 401) = 400, as in the full-data
+                runs. Real environmental inputs; ALIGNED_YIELD_SCORING=True as in job 6156679.
+              - After training, each of the 16 fixed-epoch checkpoints is scored on the fold's year
+                (backtest/outer_oof_predictions_epoch_XXXX.csv). 2024 is never scored
+                (RUN_EVAL=False).
+              - Code changes leave every earlier configuration's behaviour unchanged:
+                - utils/dataset.py applies full-data training to the backtest inner split; the
+                  outer fold stays held out, and a new test checks it;
+                - scripts/train.py allows FULL_DATA with VAL_SCHEME=backtest and scores the
+                  fixed-epoch checkpoints on the outer fold;
+                - paper_2024_cells.slurm takes an optional fold per cell.
+              - A smoke job runs first: 1 node, 3 epochs, fwd_2018, seed 1. The main job depends on
+                it.
+Metric:       Macro env-PCC on the year's new hybrids (primary); all rows and known hybrids are
+              reported. Scored exactly as the step-1 panel and PARaBra (score_fold), so the
+              per-environment scores pair with theirs. T = the equal-weight average of
+              within-environment z-scored predictions over epochs 25-400 x seeds 1-3 (48 sets), as
+              in the 2026-12-11 full-data average.
+Reads:        scripts/analyze_forward_runs.py --job <job>, committed with this entry.
+              R0  Before any fold score is read, each of the nine runs must have:
+                  - trained full-data on exactly its fold's training rows (42,509 / 79,001 /
+                    109,712);
+                  - come from a clean commit and reached epoch 400;
+                  - read no 2024 yields;
+                  - all 16 epochs scored on its fold.
+                  If any check fails, report it and read nothing.
+              R1  Primary. T minus ridge + het on new hybrids, per fold, with a paired
+                  environment-bootstrap interval:
+                  - edge recurs: the three-fold mean is >= +0.02 and T is ahead in at least 2 of
+                    3 folds;
+                  - reversed: the mean is <= -0.02 and T is behind in at least 2 of 3 folds;
+                  - otherwise, no clear difference.
+                  Reported the same way: T against ridge, the Gaussian-kernel ridge, het alone
+                  and PARaBra, on new, all and known hybrids.
+              R2  Seed-averaging gain: T minus the mean of the three single-seed checkpoint
+                  averages. It recurs if positive in all three folds (2024: about +0.02).
+              R3  Seed-mean single-checkpoint new-hybrid PCC by epoch, and the best epoch per fold.
+                  Also T minus the best fixed-epoch seed average: what averaging costs against an
+                  epoch picked after the fact. On 2024 the curve rose to about 0.31 by epoch 125
+                  and stayed flat.
+              R4  T's rank among the 26 panel models and PARaBra, per fold. The across-years table
+                  (2018, 2020, 2022, 2024) for T, ridge + het, ridge, het alone and PARaBra.
+Expectation:  (stated before any run) R1 "no clear difference" is likelier than "recurs". Step 1
+              found no model whose 2024-like advantage held across years, and the folds lack
+              2024's het spread. R2 should recur: averaging is generic.
+Actions:      Nothing is chosen from these scores.
+              - R4's across-years table is the paper's main comparison. 2024 is one more year,
+                reported as retrospective.
+              - R1 recurs: the paper can state that the transformer's advantage over ridge + het
+                holds across years.
+              - R1 no clear difference or reversed: the paper states that the 2024 advantage is
+                not seen in past years, as for PARaBra.
+              - Later neural changes are judged the same way: each is pre-registered with its rule
+                on the three-fold mean, and 2024 is reported as retrospective.
+Cost:         One 4-node extended job running the nine runs in order. 400 epochs on all 143,050
+              rows took 73 min in job 6156679. Scaled by training rows, that is about 22 / 40 /
+              56 min per fold and seed, plus scoring: about 6.5 h. The smoke job uses one node for
+              about 20 min. No 2024 labels are used, so there is no ledger row.
+
 ---
 
 ## 5. Code appendix (reference skeletons — adapt to live `config`/signatures)

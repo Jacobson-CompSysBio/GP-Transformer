@@ -183,6 +183,32 @@ class BacktestDatasetTests(unittest.TestCase):
             _, y = outer[0]
             self.assertEqual(int(y["row_index"]), int(outer.meta["row_index"].iloc[0]))
 
+    def test_full_data_backtest_trains_on_inner_envs_but_not_the_outer_fold(self):
+        from utils.dataset import GxE_Dataset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            assignments_path = _write_cohort_panel(root)
+            common = dict(
+                data_path=f"{root}/", scale_targets=False, val_scheme="backtest",
+                backtest_assignments_path=str(assignments_path), backtest_fold_id="cohort_2022_2023",
+                leo_val_fraction=0.40, leo_seed=11,
+            )
+            full = GxE_Dataset(split="train", leo_train_on_val_envs=True, **common)
+            held_out = GxE_Dataset(split="train", **common)
+            monitor = GxE_Dataset(split="val", scaler=full.scaler, leo_val_envs=full.leo_val_envs,
+                                  parent_vocab=full.parent_vocab, **common)
+
+            assignments = pd.read_csv(assignments_path)
+            train_role = set(assignments.loc[assignments["role"] == "train", "row_index"])
+            self.assertEqual(full.leo_val_envs, held_out.leo_val_envs)
+            self.assertEqual(set(full.meta["row_index"]), train_role)
+            self.assertTrue(set(monitor.meta["row_index"]) <= set(full.meta["row_index"]))
+            self.assertFalse(set(full.meta["Year"]) & {2022, 2023})
+            with self.assertRaises(ValueError):
+                GxE_Dataset(split="train", leo_train_on_val_envs=True, inner_holdout_parent1_frac=0.30,
+                            inner_min_novel_hybrids_per_env=1, **common)
+
     def test_inner_hybrid_holdout_separates_known_and_novel_cells(self):
         from utils.dataset import GxE_Dataset
 

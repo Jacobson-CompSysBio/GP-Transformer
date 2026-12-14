@@ -362,7 +362,9 @@ class GxE_Dataset(Dataset):
             leo_val_fraction (float): fraction of environments to hold out for LEO val
             leo_seed (int): random seed for LEO environment selection
             leo_train_on_val_envs (bool): full-data training: the train split keeps the LEO
-                environments, so the val split is an in-sample monitor, not a holdout
+                environments, so the val split is an in-sample monitor, not a holdout. With
+                val_scheme='backtest' this applies to the inner LEO environments; the outer
+                fold stays held out.
             val_scheme (str): one of 'year', 'leo', 'proxy_same_tester', or 'backtest'
             proxy_tester (str): tester used for proxy_same_tester validation
             proxy_holdout_frac (float): fraction of proxy-tester parent1 groups to hold out
@@ -571,12 +573,16 @@ class GxE_Dataset(Dataset):
                 in_leo_env = x_raw['Env'].isin(self.leo_val_envs)
                 held_parent1 = pd.Series(False, index=x_raw.index)
                 if self.inner_holdout_parent1_frac > 0.0:
+                    if self.leo_train_on_val_envs:
+                        raise ValueError("full-data backtest training needs inner_holdout_parent1_frac=0")
                     if self.inner_val_parent1s is None:
                         self.inner_val_parent1s = compute_inner_holdout_parent1s(
                             x_raw.loc[outer_train_mask], self.inner_holdout_parent1_frac, seed=leo_seed,
                         )
                     held_parent1 = x_raw['parent1'].isin(self.inner_val_parent1s)
-                inner_train_mask = outer_train_mask & ~in_leo_env & ~held_parent1
+                inner_train_mask = outer_train_mask & ~held_parent1
+                if not self.leo_train_on_val_envs:
+                    inner_train_mask &= ~in_leo_env
                 known_val_mask = outer_train_mask & in_leo_env & ~held_parent1
                 novel_val_mask = outer_train_mask & in_leo_env & held_parent1
                 if bool(novel_val_mask.any()):
@@ -596,6 +602,7 @@ class GxE_Dataset(Dataset):
                 self.backtest_info.update({
                     "split_role": "inner_train" if split == "train" else f"inner_validation_{self.inner_val_cell}",
                     "inner_leo_fraction": float(leo_val_fraction),
+                    "full_data": self.leo_train_on_val_envs,
                     "inner_leo_seed": int(leo_seed),
                     "inner_val_envs": sorted(str(e) for e in self.leo_val_envs),
                     "inner_holdout_parent1_frac": self.inner_holdout_parent1_frac,

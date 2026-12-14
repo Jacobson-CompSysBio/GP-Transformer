@@ -162,9 +162,11 @@ def main():
     leo_seed = _get_arg_or_env("leo_seed", "LEO_SEED", args.seed, int)
     # Full-data training: the LEO environments stay in training and the LEO split becomes an
     # in-sample monitor, so nothing is held out and nothing selects a checkpoint from it.
+    # With val_scheme='backtest' the inner LEO environments stay in training and the outer fold
+    # stays held out.
     full_data = _get_arg_or_env("full_data", "FULL_DATA", False, str2bool)
-    if full_data and val_scheme != "leo":
-        raise ValueError(f"FULL_DATA=True needs val_scheme='leo' (got {val_scheme!r})")
+    if full_data and val_scheme not in ("leo", "backtest"):
+        raise ValueError(f"FULL_DATA=True needs val_scheme 'leo' or 'backtest' (got {val_scheme!r})")
     # Fixed-epoch checkpoints (epoch_XXXX.pt) and training past early stopping. After early
     # stopping fires, best_leo.pt stays at the epoch the recipe would have kept, and training
     # continues until MIN_EPOCHS so the fixed-epoch checkpoints exist for every run.
@@ -1548,11 +1550,15 @@ def main():
             )
 
     if val_scheme == "backtest":
-        # score each inner selector's checkpoint on the outer fold exactly once
-        dist.barrier()  # rank 0 has finished writing the best_* checkpoints
+        # score each inner selector's checkpoint, and every fixed-epoch checkpoint, on the outer
+        # fold exactly once
+        dist.barrier()  # rank 0 has finished writing the best_* and epoch_* checkpoints
         selectors = {"leo": "best_leo.pt"}
         if inner_novel_enabled:
             selectors["novel"] = "best_novel.pt"
+        for epoch in sorted(checkpoint_epochs):
+            if (Path("checkpoints") / wandb_run_name / f"epoch_{epoch:04d}.pt").exists():
+                selectors[f"epoch_{epoch:04d}"] = f"epoch_{epoch:04d}.pt"
         per_selector = {}
         for name, filename in selectors.items():
             ckpt = torch.load(Path("checkpoints") / wandb_run_name / filename, map_location=device, weights_only=False)
