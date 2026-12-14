@@ -1352,6 +1352,36 @@ Actions:      PASS: importance weighting makes past years track a new year. Weig
               spread across year-ahead folds), 2024 as one more year, and the env-input ablation
               as an effect that varies by year, citing this test and Ben-David et al. 2010 for
               why no validation is claimed to predict 2024.
+Outcome:      (2026-12-14, after commit 668e93a; data/results/reweighted_validation/v1.) FAIL:
+              weighted rho is below 0.7 in both informative years. Weighting leaves 2018 unchanged
+              and lowers 2022.
+
+                new hybrids                        2018                 2020 (reported)      2022
+                rho, plain year mean (step 1)      0.19                 0.15                 0.66
+                rho, weighted lam 0.5 [bootstrap]  0.19 [-0.13, 0.38]   0.07 [-0.23, 0.42]   0.57 [0.50, 0.63]
+                rho at lam 0 / 0.25 / 1            0.19 / 0.18 / 0.04   0.24 / 0.16 / -0.15  0.64 / 0.65 / 0.31
+                env contrasts agreeing             5 / 7                1 / 7                6 / 7
+                validation's pick: rank, regret    10th, 0.071          10th, 0.037          1st, 0.000
+
+              - Env contrasts on the informative years: 11 of 14, which meets its condition. Rank
+                tracking fails.
+              - Fuller weighting tracks worse in every year (lam 1: 0.04 / -0.15 / 0.31).
+              - Exploratory (after seeing results): an environment's weight does not predict how
+                well it ranks the models like the target year. The Spearman r between weight and
+                that agreement is -0.22 / -0.04 / +0.01. The 10 most weighted environments agree
+                less than the rest: 0.03 vs 0.16 (2018) and 0.08 vs 0.25 (2022).
+              - For 2022 the weights favour 2018 (0.47) and 2020 (0.13). Those environments agree
+                with 2022 least (mean 0.14 and 0.08); 2016's agree most (0.42) and get 0.19.
+Read:         The input shift between years is real: each year is perfectly separable from its
+              history. But moving validation toward the environments whose inputs look most like
+              the new year does not move it toward the new year's model ranking; it moves it away.
+              What changes between years is how the models' accuracy depends on the inputs, not
+              only the inputs. Ben-David et al. (2010) show that no unlabelled reweighting can
+              correct that kind of change. With step 1, neither plain nor importance-weighted
+              past-year validation predicts a new year's model ranking on new hybrids in the
+              history. Per the Actions: kNNDM is not run. The paper reports expected performance
+              over years with its spread, 2024 as one more year, and the env-input ablation as an
+              effect that varies by year. How to present this is the user's call.
 
 ---
 
