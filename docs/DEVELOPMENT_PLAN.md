@@ -1704,6 +1704,48 @@ Read:         Across past years the frozen recipe is a middle model on new hybri
 
 ---
 
+### 2026-12-16 — Within-family line ranking on the year-ahead folds  [DIAGNOSTIC; CPU; history only]
+
+Question:     The fold runs' exploratory check (entry above) found the transformer ranks new
+              lines within a tester family worse than PARaBra, and suggested that its new-hybrid
+              accuracy comes partly from ranking families against each other. Is that true when
+              set against the linear models, and is it something training does?
+Design:       scripts/diagnose_tester_families.py, output
+              data/results/tester_family_diagnostic/v1. Folds fwd_2018, fwd_2020, fwd_2022, new
+              hybrids only (not seen in any earlier year), one row per (environment, hybrid)
+              with plot replicates averaged, as the shared scorer does. A family is one tester's
+              new crosses; families with at least 30 new hybrids are scored.
+              Models: T (job 6180656, the LEO-free average over checkpoints and seeds), PARaBra
+              (parabra_year_ahead/v1), and from the step-1 panel, recomputed year-ahead row by
+              row: ridge (ridge_l1), ridge + het (ridge_het_w1), Gaussian-kernel ridge (rbf_t1),
+              het alone, tester mean.
+              - D1 within-family accuracy: macro env-PCC among one family's new crosses, over
+                environments with at least 10 of them; hybrid-weighted over families.
+              - D2 between-family accuracy (2018 and 2020; 2022 has one family): env-PCC over
+                all new hybrids when each prediction is replaced by its family's mean prediction
+                in that environment.
+              - D3 where predictions vary (2018 and 2020): the share of the within-environment
+                variance of each model's predictions that lies between families, beside the same
+                share for the observed yields.
+              - D4 agreement: mean within-(environment, family) Pearson r between T and ridge, T
+                and PARaBra, ridge and PARaBra, and each of T and ridge with het alone.
+              - D5 training: hybrid-weighted within-family PCC of the seed average at each fixed
+                epoch, 25 to 400.
+How to read:  Written before any panel model or the epoch curves were scored within families.
+              The T and PARaBra D1 numbers were already seen in the exploratory check.
+              - T under-uses line differences if its D1 is below ridge's in at least 2 of 3 folds
+                and its D3 share is above both ridge's and the observed yields'.
+              - T varies on the wrong signal if D3 is close to ridge's (within 0.05) but D4
+                agreement between T and ridge is low (below 0.5).
+              - Training erodes line ranking if D5 at epoch 400 is below its value at epoch 25-50
+                in every fold.
+              - D2 above D1 for every model would mean that across past years most of the
+                attainable new-hybrid signal is between families, for all models alike.
+              Nothing is chosen from this; it describes what the next neural change would need
+              to fix. No 2024 data.
+
+---
+
 ## 5. Code appendix (reference skeletons — adapt to live `config`/signatures)
 
 These match the existing `models/model.py` / `utils/loss.py` structure (config-driven,
