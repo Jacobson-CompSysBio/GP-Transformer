@@ -1817,6 +1817,59 @@ Read:         Across past years the new-hybrid score is line ranking within a te
 
 ---
 
+### 2026-12-16 — Prior work on an additive marker path in the network  [SEARCH; no run]
+
+Question:     Has a direct additive (linear) path from markers to the output, trained with the
+              network, been tried in this project, and what does the literature say?
+Searched:     commit messages and code on every local and remote branch, the archived AGENTS.md
+              (archive/target-backtest-313febb), this log, shared_memory.
+Related work already done here (none is the same design):
+              - `gcasca16` neural GCA/SCA head (archive, 2026-07-10, CUT): GCA read from the
+                transformer's pooled representation, not from raw markers; a linear term on raw
+                dominance codes; tester embeddings; low-rank SCA and GxE. One seed; 2024 0.214,
+                novel 0.081 (old LEO protocol).
+              - `adddom-parent` (archive, 2026-07-10, PARK): additive and dominance codes as input
+                tokens plus parent tokens. Kept known-hybrid rank (0.391), lost novel (0.020).
+                Still in the code as `use_dual_channel` / `use_parent_embeddings`.
+              - SINN staged training (branch sinn, 2026-03): genotype encoder pretrained on
+                per-hybrid mean yields; last commit "still overfitting", no recorded outcome.
+              - Residual models (train_residual.py): environment-mean head plus residual head.
+              - GRM input and GRM-contrastive loss (branch grm, 2026-02).
+              - Marker masking 0.2 (2026-10-29 side read, one seed): +0.013 at epoch 50, curve
+                still falls.
+              - "Ridge-anchored design" (2026-10-29): named after an untuned ridge blend triggered;
+                never specified or built; withdrawn 2026-11-03.
+              - Classical PCA ridge, kernel and OOF-blend ladders (archive): not neural.
+Not tried:    a linear layer from raw additive marker codes to the rank output, trained jointly
+              with the network (no branch has it; no linear-skip, wide-and-deep, deepGBLUP or
+              ridge-teacher code anywhere).
+Literature:   - Cheng et al. 2016, Wide & Deep: a linear model and a deep network trained jointly
+                on one output; the linear side memorizes, the deep side generalizes.
+              - Lemhadri et al. 2021 (JMLR 22), LassoNet: a network with a linear skip connection;
+                a feature enters hidden units only if its linear weight is active.
+              - Lee et al. 2023 (Genet Sel Evol), deepGBLUP: network value plus additive,
+                dominance and epistatic GBLUP values, summed. Cattle and simulation only; the
+                GBLUP parts are mixed-model fits, not network layers.
+              - Simchoni & Rosset 2023 (JMLR 24), LMMNN: random effects inside a network via a
+                Gaussian likelihood; a kinship random effect would be the mixed-model form.
+              - Kusmec, Negus & Yu 2026 (G3 16:jkaf314): on a maize multi-environment hybrid
+                dataset, feed-forward networks persistently fail to beat RKHS/GBLUP, are less
+                stable across initializations, and SNP PCs degrade accuracy; they recommend
+                grounding network designs in quantitative genetics.
+              - Montesinos-Lopez et al. 2025 (Front Genet): deep learning vs GBLUP over 14 plant
+                datasets; neither is consistently better.
+              - Schopp et al. 2017 (G3): across-family accuracy is ~40-60% below within-family and
+                depends on relatedness to the predicted family.
+              No published GBLUP-as-teacher distillation was found.
+Read:         The direct additive path is untried here and has literature support (Wide & Deep,
+              LassoNet, deepGBLUP's additive term). It is neural-only when it is a layer trained
+              with the network. A separately fitted GBLUP offset (deepGBLUP as published) or a
+              ridge teacher would put a non-neural fit into the model or its targets; that is
+              the user's call under the neural-only decision. Expected tension: additive ridge
+              helps within-family ranking in 2022 (0.272) but is weak on 2024 new hybrids (0.056).
+
+---
+
 ## 5. Code appendix (reference skeletons — adapt to live `config`/signatures)
 
 These match the existing `models/model.py` / `utils/loss.py` structure (config-driven,
