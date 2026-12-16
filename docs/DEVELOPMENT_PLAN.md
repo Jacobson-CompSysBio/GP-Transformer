@@ -1870,6 +1870,71 @@ Read:         The direct additive path is untried here and has literature suppor
 
 ---
 
+### 2026-12-16 — Wide & Deep additive marker path on the year-ahead folds  [PRE-REGISTERED; GPU; history only]
+
+Class:        architecture change: one change to the frozen recipe. The user chose it on
+              2026-12-16 ("let's implement the wide and deep architecture first").
+Why:          On past years the transformer's new-hybrid deficit is line ranking within one
+              family with a new tester (LH244, 2022), where it ranks by heterozygosity and the
+              marker models lead it by about 0.09 (diagnostic entry above). A jointly trained
+              linear marker path is untried here (search entry above).
+Built:        - FullTransformer, WIDE_ADDITIVE=True: wide_weight (1 x 2,224) maps additive codes
+                (dosage token minus 1: -1, 0, 1) straight to the rank output, added to the CLS
+                head. It is trained with the rest of the network by the same losses and optimizer
+                (AdamW, lr 1e-4, weight decay 1e-5), as in Cheng et al. 2016.
+              - Zero-initialised without drawing random numbers, so for a given seed every other
+                initial weight equals the control's.
+              - Shrinkage is input dropout at the recipe's rate, 0.15. On a linear map, dropout
+                acts as an L2 penalty that scales with the prediction (Wager, Wang & Liang 2013).
+                An explicit L2 term is not used: under the scale-free env-PCC loss the rest of the
+                output can rescale around it. By that correspondence 0.15 is roughly ridge lambda
+                = p/(1-p) x n_hybrids/n_markers, about 0.2-0.35 in the panel's units, between
+                ridge_l0.1 and ridge_l1. Not tuned.
+              - configs/paper_recipe_v1_forward_wide.env; run names gain "wide+". Checkpoints
+                store the switch, and scripts/eval.py rebuilds it.
+              - The existing suite still passes (96, plus the 2 known failures). No unit test
+                for the path was added: an edit adding them was stopped by the session's safety
+                check. The smoke job is the end-to-end check.
+Design:       As the fold-run entry (2026-12-14): folds fwd_2018 / fwd_2020 / fwd_2022 x seeds
+              1-3 in seed-major order, one 4-node extended job, the LEO-free rule (full data, no
+              selected checkpoint, epochs 25-400). Each run pairs with job 6180656's run of the
+              same fold and seed: same training rows, seed, LEO-free rule and code apart from the
+              switch. W is the treatment's average over epochs 25-400 x seeds 1-3; T the
+              control's.
+              Smoke job first: 1 node, 3 epochs, fwd_2018, seed 1, compared with the control's
+              smoke job 6180655 at epochs 1 and 2. The main job is submitted only after it passes.
+Reads:        scripts/compare_forward_runs.py --job <job>, committed with this entry.
+              R0  As the fold-run entry, for the nine treatment runs. If any check fails, report
+                  it and read nothing.
+              W1  Primary. W minus T on new hybrids per fold, paired environment bootstrap:
+                  - helps: the three-fold mean is >= +0.02 and W is ahead in at least 2 of 3 folds;
+                  - hurts: the mean is <= -0.02 and W is behind in at least 2 of 3 folds;
+                  - otherwise, no clear difference.
+              W2  Mechanism. Within-family PCC, hybrid-weighted (the diagnostic's definitions:
+                  families of 30+ new hybrids, environments with 10+ of them) for W, T, ridge and
+                  ridge + het. The path does what it was built for if W's within-family PCC is
+                  above T's for LH244 in 2022.
+              W3  Guard. W minus T on known hybrids: fails if the three-fold mean is below -0.02.
+              W4  W minus ridge + het on new hybrids, read as R1 of the fold-run entry.
+              W5  Descriptive. The wide path alone (codes times each checkpoint's learned
+                  weights, averaged as W), beside ridge, on new, all and known hybrids.
+Expectation:  (stated before any run) If the path helps, the gain is in 2022, where every marker
+              model leads T within the LH244 family; in 2018 and 2020 every model is near zero
+              within families. W1 "helps" needs W ahead in 2 of 3 folds, so "no clear
+              difference" is the likelier read even if 2022 improves. Known hybrids should hold
+              or rise.
+Actions:      Nothing here is judged on 2024.
+              - W1 helps and W3 holds: KEEP. The path becomes the candidate recipe
+                (paper_recipe_v2). Its retrospective 2024 run is pre-registered separately, with
+                a ledger row, and reported whatever it scores.
+              - W1 no clear difference, W2 met, W3 holds: PARK. Reported as a characterized
+                ablation; the recipe does not change.
+              - W1 hurts, or W3 fails: CUT.
+Cost:         As job 6180656: about 6.6 h on 4 extended nodes; the smoke job a few minutes on one
+              node. No 2024 labels are used, so there is no ledger row.
+
+---
+
 ## 5. Code appendix (reference skeletons — adapt to live `config`/signatures)
 
 These match the existing `models/model.py` / `utils/loss.py` structure (config-driven,

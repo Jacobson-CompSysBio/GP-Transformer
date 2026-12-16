@@ -98,6 +98,9 @@ def parse_args():
                    help="Add P1/P2 parent ID tokens. Disabled by default.")
     p.add_argument("--use_dual_channel", type=str2bool, default=False,
                    help="Use additive and dominance marker channels instead of token/scalar marker projection.")
+    p.add_argument("--wide_additive", type=str2bool, default=None,
+                   help="FullTransformer: add a linear map from additive marker codes to the rank "
+                        "output, trained jointly (Wide & Deep). Env WIDE_ADDITIVE. Off by default.")
     p.add_argument("--marker_mask_prob", type=float, default=None,
                    help="FullTransformer, training only: fraction of marker tokens per example whose "
                         "dosage content is zeroed (position kept). 0 disables.")
@@ -266,6 +269,7 @@ def make_run_name(args) -> str:
     dual = "adddom+" if getattr(args, "use_dual_channel", False) else ""
     mmask = _get_arg_env("marker_mask_prob", "MARKER_MASK_PROB", 0.0, float) or 0.0
     dual += f"mmask{mmask:g}+" if mmask > 0 else ""
+    dual += "wide+" if _get_arg_env("wide_additive", "WIDE_ADDITIVE", False, str2bool) else ""
     inner_p1 = _get_arg_env("inner_holdout_parent1_frac", "INNER_HOLDOUT_PARENT1_FRAC", 0.0, float) or 0.0
     dual += f"innerhyb{inner_p1:g}+" if val_scheme == "backtest" and inner_p1 > 0 else ""
     # Contrastive mode can come from args or environment.

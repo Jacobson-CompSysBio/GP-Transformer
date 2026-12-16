@@ -170,6 +170,20 @@ class FullTransformer(nn.Module):
             nn.Linear(config.n_embd, config.n_embd // 2),
         )
 
+        # Wide & Deep (Cheng et al. 2016): a linear map from additive marker codes (-1, 0, 1)
+        # straight to the rank output, trained jointly with the network. Zero-initialised
+        # without drawing random numbers, so every other weight starts as it would without it.
+        # Input dropout at the model's rate is its shrinkage: on a linear map dropout acts as
+        # an L2 penalty that scales with the prediction (Wager et al. 2013), whereas an explicit
+        # penalty does little under the scale-free env-PCC loss (the rest of the output rescales).
+        self.wide_weight = None
+        self.wide_dropout = None
+        if bool(getattr(config, "wide_additive", False)):
+            if self.g_input_type != "tokens" or self.use_dual_channel:
+                raise ValueError("wide_additive needs dosage tokens (g_input_type='tokens', no dual channel)")
+            self.wide_weight = nn.Parameter(torch.zeros(1, config.block_size))
+            self.wide_dropout = nn.Dropout(config.dropout)
+
     @staticmethod
     def _scale_rank_grad(rank_pred, detach_rank: bool = False, rank_grad_scale: float = 1.0):
         if detach_rank:
@@ -279,6 +293,9 @@ class FullTransformer(nn.Module):
             e_embed = e_tokens.mean(dim=1)       # (B, C)
 
         rank_pred = self.head(tokens[:, 0])
+        if self.wide_weight is not None:
+            additive = x["g_data"].float() - 1.0  # dosage tokens 0/1/2 -> -1/0/1
+            rank_pred = rank_pred + F.linear(self.wide_dropout(additive), self.wide_weight)
         _debug_stage(self.debug_probe, "fulltf.rank_pred", rank_pred)
         if self.calibration_mode == "env_affine":
             scale_raw = self.scale_head(env_input_repr)

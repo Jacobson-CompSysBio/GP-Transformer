@@ -22,4 +22,5 @@ class Config:
     use_parent_embeddings: bool = False
     use_dual_channel: bool = False
     marker_mask_prob: float = 0.0 # train-time fraction of marker tokens reduced to position-only
+    wide_additive: bool = False # FullTransformer: linear additive-marker path added to the rank output
     n_parents: int = 1

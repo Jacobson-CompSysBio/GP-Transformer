@@ -462,6 +462,7 @@ def load_model(device: torch.device,
     calibration_mode = config.get("calibration_mode", getattr(args, "calibration_mode", "none"))
     use_parent_embeddings = config.get("use_parent_embeddings", getattr(args, "use_parent_embeddings", False))
     use_dual_channel = config.get("use_dual_channel", getattr(args, "use_dual_channel", False))
+    wide_additive = bool(config.get("wide_additive", False))
     n_parents = config.get("n_parents", 1)
     if full_tf_mlp_type is None:
         full_tf_mlp_type = g_encoder_type
@@ -497,6 +498,7 @@ def load_model(device: torch.device,
     config.calibration_mode = calibration_mode
     config.use_parent_embeddings = use_parent_embeddings
     config.use_dual_channel = use_dual_channel
+    config.wide_additive = wide_additive
     config.n_parents = n_parents
     if full_transformer:
         if residual:

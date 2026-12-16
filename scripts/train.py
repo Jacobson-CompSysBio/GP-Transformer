@@ -249,6 +249,9 @@ def main():
     use_parent_embeddings = _get_arg_or_env("use_parent_embeddings", "USE_PARENT_EMBEDDINGS", False, str2bool)
     use_dual_channel = _get_arg_or_env("use_dual_channel", "USE_DUAL_CHANNEL", False, str2bool)
     marker_mask_prob = float(_get_arg_or_env("marker_mask_prob", "MARKER_MASK_PROB", 0.0, float))
+    wide_additive = _get_arg_or_env("wide_additive", "WIDE_ADDITIVE", False, str2bool)
+    if wide_additive and not args.full_transformer:
+        raise ValueError("WIDE_ADDITIVE needs FULL_TRANSFORMER=True")
     contrastive_warmup_epochs = _get_arg_or_env(
         "contrastive_warmup_epochs", "CONTRASTIVE_WARMUP_EPOCHS", 50, int
     )
@@ -501,6 +504,7 @@ def main():
                     use_parent_embeddings=use_parent_embeddings,
                     use_dual_channel=use_dual_channel,
                     marker_mask_prob=marker_mask_prob,
+                    wide_additive=wide_additive,
                     n_parents=train_ds.n_parents)
     config.debug_probe = debug_probe
     g_encoder_type = _get_arg_or_env("g_encoder_type", "G_ENCODER_TYPE", "dense", str)
@@ -561,7 +565,7 @@ def main():
               f"n_head={config.n_head}, dropout={config.dropout}, "
               f"full_transformer={args.full_transformer}, calibration_mode={calibration_mode}, "
               f"parent_tokens={use_parent_embeddings}, dual_channel={use_dual_channel}, "
-              f"marker_mask_prob={marker_mask_prob}")
+              f"marker_mask_prob={marker_mask_prob}, wide_additive={wide_additive}")
     model = DDP(model,
                 device_ids=[local_rank],
                 output_device=local_rank,
@@ -759,6 +763,7 @@ def main():
                              "use_parent_embeddings": use_parent_embeddings,
                              "use_dual_channel": use_dual_channel,
                              "marker_mask_prob": marker_mask_prob,
+                             "wide_additive": wide_additive,
                              "n_parents": train_ds.n_parents},
                              allow_val_change=True)
 
@@ -954,6 +959,7 @@ def main():
                 "use_parent_embeddings": use_parent_embeddings,
                 "use_dual_channel": use_dual_channel,
                 "marker_mask_prob": marker_mask_prob,
+                "wide_additive": wide_additive,
                 "n_parents": train_ds.n_parents,
             },
             "env_scaler": env_scaler_payload,
