@@ -1624,6 +1624,84 @@ Cost:         One 4-node extended job running the nine runs in order. 400 epochs
               56 min per fold and seed, plus scoring: about 6.5 h. The smoke job uses one node for
               about 20 min. No 2024 labels are used, so there is no ledger row.
 
+Run log:      Smoke job 6180655 passed: 3 epochs, 42,509 training rows (full data), all 18,855 rows
+              of 2018 scored at both checkpoints. Running the analysis on its outputs found a
+              display bug in R4's table, fixed in 0843c61 before the main job started.
+              Job 6180656 ran 2026-12-15 00:02-06:40 (6 h 39 min) at commit 0843c61, with no
+              traceback, NaN or OOM lines. R0 passed for all nine runs.
+Outcome:      (2026-12-16; scripts/analyze_forward_runs.py --job 6180656 ->
+              data/results/forward_runs/6180656.) Macro env-PCC; T = the checkpoint-and-seed average.
+              The 2024 column repeats earlier numbers (T: 2026-12-11 entry, seeds 1-3; PARaBra:
+              ledger row 13); nothing on 2024 was rescored.
+
+                                        fwd_2018   fwd_2020   fwd_2022   fold mean   2024
+                new hybrids
+                  T                     0.125      0.068      0.182      0.125       0.315
+                  ridge + het           0.096      0.066      0.286      0.149       0.260
+                  Gaussian-kernel ridge 0.106      0.071      0.294      0.157
+                  PARaBra               0.076      0.041      0.246      0.121
+                  het alone             0.044      0.063      0.167      0.091       0.243
+                  T's rank of 28        6          4          21
+                all rows
+                  T                     0.166      0.106      0.267      0.180       0.401
+                  ridge + het           0.123      0.085      0.312      0.174       0.324
+                  PARaBra               0.103      0.119      0.297      0.173       0.4385
+                known hybrids
+                  T                     0.409      0.363      0.500      0.424       0.624
+                  ridge + het           0.335      0.286      0.413      0.345       0.474
+
+              - R1: T minus ridge + het on new hybrids is +0.030 [-0.015, +0.080], +0.003
+                [-0.032, +0.040] and -0.103 [-0.122, -0.083]. The mean is -0.024 [-0.044, -0.002],
+                but T is behind in only 1 of 3 folds, so by the rule: no clear difference (as
+                expected). All rows: +0.006 [-0.015, +0.028]. Known hybrids: +0.079 [+0.046,
+                +0.111], ahead in all three folds.
+              - R2: the seed-averaging gain on new hybrids is +0.006 / +0.003 / +0.011, so it
+                recurs, but it is smaller than on 2024.
+              - R3: the seed-mean single-checkpoint new-hybrid PCC peaks at epoch 50 (2018) and 25
+                (2020 and 2022, the first checkpoint), then falls by epoch 400 by 0.032 / 0.026 /
+                0.044. Every seed in every fold ends below its peak. T minus the best fixed-epoch
+                seed average is -0.018 / -0.011 / -0.024. On 2024 the same curve rose to epoch 125
+                and stayed flat, so the shape does not carry over.
+              - R4: T ranks 6th / 4th / 21st of 28 models on new hybrids, 6th / 7th / 19th on all
+                rows, and 4th / 11th / 5th on known hybrids.
+              - Exploratory, after the above:
+                - Over the same epochs known-hybrid accuracy rises (seed mean 0.338 -> 0.405 in
+                  2018; 0.351 -> 0.369 in 2020 after a dip; 0.444 -> 0.500 in 2022) while
+                  new-hybrid accuracy falls. Longer training fits hybrids seen in training at the
+                  expense of new ones.
+                - Per tester family: within-environment PCC among the new crosses of one tester
+                  (families of 30 or more hybrids), T vs PARaBra:
+
+                    2018   LH195 (tester seen before)   0.134 vs 0.050
+                           PHT69 (new tester)           0.025 vs 0.080
+                    2020   PHK76 (seen)                -0.053 vs 0.304
+                           PHP02 (seen)                 0.105 vs 0.122
+                           PHZ51 (seen)                -0.005 vs 0.010
+                    2022   LH244 (new tester)           0.182 vs 0.246
+
+                  Hybrid-weighted within-family: T 0.074 / 0.016 / 0.182, PARaBra 0.067 / 0.146 /
+                  0.246. T's score over all new hybrids is above its within-family score in 2018
+                  (0.125) and 2020 (0.068): part of its new-hybrid accuracy comes from ranking
+                  tester families against each other, not from ranking new lines.
+                - 2020's new-hybrid scores rest on a few hybrids: the 3 new hybrids with a new
+                  tester (47 rows in 8 environments). One of them, PHJ40/PHAJ0, yields 1.3 SD
+                  below its environment mean, and both models rank it lowest. Without the 3,
+                  T falls from 0.068 to 0.008 and PARaBra from 0.041 to 0.014.
+Read:         Across past years the frozen recipe is a middle model on new hybrids, as PARaBra
+              is: ahead of ridge + het in 2018, level in 2020, far behind in 2022. Its 2024 edge
+              on new hybrids (+0.055) is not seen in past years. Over the four years (three folds
+              and 2024) its new-hybrid mean is 0.173 against ridge + het 0.177, and its all-rows
+              mean 0.235 against 0.211. Its consistent strength is known hybrids, +0.08 over
+              ridge + het in every fold. Its weakness is ranking new lines within a tester family,
+              worst when the tester is new (PHT69 in 2018, LH244 in 2022). Training past 25-50
+              epochs makes that worse on history while known-hybrid accuracy keeps rising.
+              One reading, exploratory and from three folds: 2024 rewards differences between
+              groups of new hybrids (its het spread, the near-inbred crosses), which the
+              transformer captures; past years reward ranking lines within a family, which it
+              does poorly. That would explain why 2024 and history disagree for this model.
+              Per the Actions: the across-years table is the paper's main comparison, and the
+              paper states that the 2024 advantage on new hybrids is not seen in past years.
+
 ---
 
 ## 5. Code appendix (reference skeletons — adapt to live `config`/signatures)
