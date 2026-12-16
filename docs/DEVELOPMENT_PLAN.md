@@ -1669,7 +1669,12 @@ Outcome:      (2026-12-16; scripts/analyze_forward_runs.py --job 6180656 ->
                   2018; 0.351 -> 0.369 in 2020 after a dip; 0.444 -> 0.500 in 2022) while
                   new-hybrid accuracy falls. Longer training fits hybrids seen in training at the
                   expense of new ones.
-                - Per tester family: within-environment PCC among the new crosses of one tester
+                - [CORRECTED 2026-12-16, next entry: this table counted environments holding only
+                  2 hybrids of a family, where r is +1 or -1. PHK76 is wrong as printed: with at
+                  least 10 per environment T is 0.069 and PARaBra 0.057. The conclusion that T's
+                  new-hybrid score comes partly from ranking families against each other does not
+                  hold; the gap below is a weighting difference.]
+                  Per tester family: within-environment PCC among the new crosses of one tester
                   (families of 30 or more hybrids), T vs PARaBra:
 
                     2018   LH195 (tester seen before)   0.134 vs 0.050
@@ -1693,7 +1698,10 @@ Read:         Across past years the frozen recipe is a middle model on new hybri
               and 2024) its new-hybrid mean is 0.173 against ridge + het 0.177, and its all-rows
               mean 0.235 against 0.211. Its consistent strength is known hybrids, +0.08 over
               ridge + het in every fold. Its weakness is ranking new lines within a tester family,
-              worst when the tester is new (PHT69 in 2018, LH244 in 2022). Training past 25-50
+              worst when the tester is new (PHT69 in 2018, LH244 in 2022). [CORRECTED 2026-12-16,
+              next entry: within families T is level with the linear models in 2018 and 2020;
+              its deficit is the LH244 family in 2022. The 2024 reading below loses the
+              between-family support it cited.] Training past 25-50
               epochs makes that worse on history while known-hybrid accuracy keeps rising.
               One reading, exploratory and from three folds: 2024 rewards differences between
               groups of new hybrids (its het spread, the near-inbred crosses), which the
@@ -1743,6 +1751,69 @@ How to read:  Written before any panel model or the epoch curves were scored wit
                 attainable new-hybrid signal is between families, for all models alike.
               Nothing is chosen from this; it describes what the next neural change would need
               to fix. No 2024 data.
+Run log:      2026-12-16 on login09, CPU, 96 s, at 018135e. The first run (644ac1e) stopped
+              before writing or printing any result: the per-family table was built with
+              pd.DataFrame on a list of frames; 018135e concatenates them.
+Outcome:      Families scored: 2018 LH195 (seen tester, 411 new hybrids) and PHT69 (new, 494);
+              2020 PHK76, PHP02, PHZ51 (all seen, 372-376 each); 2022 LH244 (new, 504).
+
+              D1 within-family PCC        T      PARaBra  ridge  ridge+het  Gauss.  het
+                2018 LH195               0.118   0.107   0.075   0.117    0.080   0.089
+                2018 PHT69               0.025   0.080   0.022   0.042    0.013   0.022
+                2020 PHK76               0.069   0.057   0.067   0.065    0.074   0.031
+                2020 PHP02               0.105   0.122   0.010   0.099    0.045   0.114
+                2020 PHZ51              -0.007   0.014   0.028  -0.007    0.058  -0.033
+                2022 LH244               0.182   0.246   0.272   0.286    0.294   0.167
+              hybrid-weighted 2018       0.067   0.092   0.046   0.076    0.044   0.052
+                              2020       0.056   0.065   0.035   0.053    0.059   0.038
+                              2022       0.182   0.246   0.272   0.286    0.294   0.167
+
+              D2 between-family PCC: T 0.044 / 0.076, ridge 0.044 / 0.008, ridge + het
+              -0.070 / 0.083, PARaBra -0.025 / 0.029 (2018 / 2020).
+              D3 between-family share: observed yields 0.033 / 0.107; T 0.122 / 0.128, ridge
+              0.135 / 0.150, ridge + het 0.008 / 0.101, Gaussian-kernel ridge 0.216 / 0.222,
+              PARaBra 0.089 / 0.317.
+              D4 within-family agreement (2018 / 2020 / 2022): T ~ ridge 0.376 / 0.110 / 0.411;
+              T ~ PARaBra 0.492 / 0.589 / 0.588; T ~ het 0.357 / 0.397 / 0.571; ridge ~ PARaBra
+              0.231 / 0.036 / 0.447; ridge ~ het -0.155 / -0.118 / 0.130.
+              D5 T within-family PCC by epoch (25, 50, 175, 400): 2018 0.061, 0.095, 0.062,
+              0.055; 2020 0.045, 0.053, 0.058, 0.053; 2022 0.206, 0.185, 0.171, 0.172.
+
+              - Under-uses line differences: not met. T's D1 is below ridge's in 1 of 3 folds
+                (2022), and its D3 share is below ridge's. (Against ridge + het it is below in
+                2018 and 2022.)
+              - Varies on the wrong signal: met as stated. D3 is within 0.05 of ridge's in both
+                folds (0.013, 0.022) and T ~ ridge is below 0.5 in all three. Qualifier: ridge
+                and PARaBra also disagree within families (0.04-0.45) while being about as
+                accurate, so low agreement is common when every model is near zero. T's
+                within-family ranking follows het and PARaBra more than ridge.
+              - Training erodes line ranking: not met in every fold. Epoch 400 is below epoch
+                25-50 in 2018 (0.055 vs 0.095) and 2022 (0.172 vs 0.206) but not in 2020 (0.053
+                vs 0.053 at epoch 50; the curve is flat).
+              - D2 above D1 for every model: not met.
+              - Measurement caveat found when reading: the families are mostly grown in different
+                environments. Only 7 of 27 environments in 2018 and 4 of 22 in 2020 hold two
+                scored families with 10 or more hybrids each, so D2 and D3 rest on a few
+                environments and are 0 or near 0 elsewhere by construction.
+              - Exploratory, after the above: the fold-run entry's per-tester table counted
+                environments with only 2 hybrids of a family (2020 PHK76: 5 such environments, r
+                = +1 or -1), and the gap between T's new-hybrid score in 2018 (0.125) and its
+                hybrid-weighted within-family score (0.067) is weighting: the env-macro score
+                averages 27 environments, 22 of them LH195 (T 0.118), while PHT69 (T 0.025) has
+                the most hybrids but 12 environments. Scored only on the families' own hybrids,
+                pooled within environment, T is 0.127 (2018), 0.072 (2020), 0.182 (2022).
+Read:         Across past years the new-hybrid score is line ranking within a tester family,
+              because families are rarely grown in the same environment. There, in 2018 and
+              2020, every model is near zero and T is level with the linear models (above ridge,
+              level with ridge + het, a little below PARaBra). T's year-ahead deficit is one
+              family, LH244 in 2022, a new tester: the marker models reach 0.27-0.29 and T 0.18,
+              close to het alone (0.167), and T's within-family predictions correlate 0.57 with
+              het. In that family T ranks lines largely by heterozygosity rather than by marker
+              effects. Longer training lowers within-family ranking in 2018 and 2022, not 2020.
+              The fold-run entry's claim that T gains by ranking families against each other is
+              withdrawn (corrected there). For a neural change, what would need to improve is
+              additive marker signal within a family for a new tester, without losing the
+              known-hybrid strength.
 
 ---
 
