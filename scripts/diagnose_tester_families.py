@@ -155,7 +155,8 @@ def main() -> None:
             d5.append({"fold": fold, "epoch": epoch, "within_family_pcc": float((weights * table["pcc"]).sum())})
         print(f"[INFO] {fold}: {len(pairs):,} new-hybrid cells, families {families}", flush=True)
 
-    d1, d2, d3, d4, d5 = (pd.DataFrame(d1), pd.DataFrame(d2), pd.DataFrame(d3), pd.DataFrame(d4), pd.DataFrame(d5))
+    d1 = pd.concat(d1, ignore_index=True)
+    d2, d3, d4, d5 = (pd.DataFrame(d2), pd.DataFrame(d3), pd.DataFrame(d4), pd.DataFrame(d5))
     for name, table in (("within_family", d1), ("between_family", d2), ("between_share", d3),
                         ("agreement", d4), ("within_family_by_epoch", d5)):
         table.to_csv(out / f"{name}.csv", index=False)
