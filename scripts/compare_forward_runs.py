@@ -13,7 +13,7 @@ seeds 1-3) and T the same average for the control job 6180656. Both are scored a
   W4  W minus ridge + het on new hybrids.
   W5  descriptive: the wide path alone (additive codes times its learned weights), averaged as W.
 
-    python scripts/compare_forward_runs.py --job <treatment job>
+    python scripts/compare_forward_runs.py --job <treatment job> [--rerun FOLD:SEED:JOB ...]
 """
 
 from __future__ import annotations
@@ -81,6 +81,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--job", required=True, help="treatment job (paper_2024_cells.slurm)")
     parser.add_argument("--control-job", default=CONTROL_JOB)
+    parser.add_argument("--rerun", nargs="+", default=[], metavar="FOLD:SEED:JOB",
+                        help="treatment cells that were rerun in another job after an infrastructure failure")
     parser.add_argument("--data-dir", default="data/maize_data_2014-2023_vs_2024_v2")
     parser.add_argument("--output-dir")
     parser.add_argument("--n-boot", type=int, default=10_000)
@@ -94,12 +96,17 @@ def main() -> None:
     out = Path(args.output_dir or RESULTS / "forward_runs" / f"{args.job}_vs_{args.control_job}")
     out.mkdir(parents=True, exist_ok=True)
     fold_table = pd.read_csv(RESULTS / "forward_panel_cv" / "v1" / "folds.csv").set_index("fold_id")
-    summary: dict = {"job": args.job, "control_job": args.control_job, "runs": {}}
+    reruns = {(fold, int(seed)): job for fold, seed, job in (r.split(":") for r in args.rerun)}
+    summary: dict = {"job": args.job, "control_job": args.control_job, "runs": {},
+                     "reruns": {f"{fold}_s{seed}": job for (fold, seed), job in reruns.items()}}
+
+    def treated_dir(fold: str, seed: int) -> Path | None:
+        return run_dir(reruns.get((fold, seed), args.job), fold, seed)
 
     print("== R0 checks (treatment runs) ==")
     for fold in folds:
         for seed in args.seeds:
-            problems = r0_problems(run_dir(args.job, fold, seed), fold, int(fold_table.loc[fold, "n_train_rows"]))
+            problems = r0_problems(treated_dir(fold, seed), fold, int(fold_table.loc[fold, "n_train_rows"]))
             summary["runs"][f"{fold}_s{seed}"] = problems
             print(f"{fold} seed {seed}: {'OK' if not problems else 'PROBLEMS ' + '; '.join(problems)}")
     summary["r0_pass"] = all(not p for p in summary["runs"].values())
@@ -116,7 +123,7 @@ def main() -> None:
         keys = held[["Env", "Hybrid"]].drop_duplicates().reset_index(drop=True)
         sets = {"wide_deep": [], "transformer": [], "wide_path": []}
         for seed in args.seeds:
-            treated, control = run_dir(args.job, fold, seed), run_dir(args.control_job, fold, seed)
+            treated, control = treated_dir(fold, seed), run_dir(args.control_job, fold, seed)
             if control is None:
                 raise SystemExit(f"control job {args.control_job} has no run for {fold} seed {seed}")
             sets["wide_deep"] += outer_frames(treated, held, args.epochs, f"{fold} s{seed} treatment")
