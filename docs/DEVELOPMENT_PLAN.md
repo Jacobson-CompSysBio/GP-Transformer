@@ -1932,6 +1932,76 @@ Actions:      Nothing here is judged on 2024.
               - W1 hurts, or W3 fails: CUT.
 Cost:         As job 6180656: about 6.6 h on 4 extended nodes; the smoke job a few minutes on one
               node. No 2024 labels are used, so there is no ledger row.
+Run log:      All at 4b260f1 except where noted.
+              - Smoke 6189742 (2026-12-16, 1 node, GBS 8192) ran out of GPU memory at the first
+                step: each GPU held 1,024 rows. Smoke 6189766 reran it at GBS 2048, 256 rows per
+                GPU (the same per-GPU share as the 4-node main job), and passed in 3 min 25 s:
+                the run name carries "wide+", and its comparison with control smoke 6180655 ran
+                end to end (scores not meaningful: different batch size and epochs).
+              - Main job 6189795, 4 extended nodes, 2026-12-16 14:27-20:17: eight of nine runs
+                finished. The ninth (fwd_2022, seed 3) never trained: wandb.init on rank 0
+                timed out after 90 s and the other ranks hit the 600 s NCCL broadcast timeout.
+                It left no checkpoint.
+              - Rerun 6192657: the same cell and recipe file, WANDB_INIT_TIMEOUT=300, 2026-12-17
+                09:53-10:52, finished. It ran at e93fbcf, which differs from 4b260f1 only in
+                scripts/compare_forward_runs.py (--rerun, so the analysis takes one cell from
+                another job).
+              - Analysis: compare_forward_runs.py --job 6189795 --rerun fwd_2022:3:6192657 at
+                e93fbcf, login node, about 20 min. Output data/results/forward_runs/
+                6189795_vs_6180656; log logs/compare_forward_wide_6189795.log.
+Outcome:      R0: all nine treatment runs pass (fwd_2022 seed 3 from 6192657).
+
+              Macro env-PCC              2018    2020    2022    mean
+              new    T (6180656)        0.125   0.068   0.182   0.125
+                     W                  0.138   0.058   0.287   0.161
+                     ridge + het        0.096   0.066   0.286   0.149
+                     wide path alone    0.096   0.033   0.245   0.125
+                     ridge              0.090   0.027   0.272   0.130
+              known  T                  0.409   0.363   0.500   0.424
+                     W                  0.429   0.414   0.570   0.471
+                     ridge + het        0.335   0.286   0.413   0.345
+                     wide path alone    0.368   0.303   0.497   0.389
+                     ridge              0.325   0.294   0.432   0.350
+
+              Paired differences [95% environment bootstrap], 2018 / 2020 / 2022 / mean:
+              W1 W - T, new         +0.012 [-0.008, +0.031] / -0.010 [-0.041, +0.021] /
+                                    +0.105 [+0.083, +0.126] / +0.035 [+0.021, +0.050]
+              W3 W - T, known       +0.019 [-0.012, +0.049] / +0.051 [+0.012, +0.085] /
+                                    +0.070 [+0.032, +0.108] / +0.047 [+0.026, +0.066]
+              W4 W - ridge+het, new +0.042 [-0.002, +0.092] / -0.008 [-0.036, +0.017] /
+                                    +0.001 [-0.018, +0.020] / +0.012 [-0.007, +0.031]
+                 (T on job 6180656: +0.030 / +0.003 / -0.103 / -0.024 [-0.044, -0.002])
+              all rows W - T        +0.016 / -0.002 / +0.095 / +0.037 [+0.023, +0.050]
+
+              W2 within-family PCC        T       W     wide path  ridge  ridge+het
+                2018 LH195               0.118   0.115   0.090     0.075   0.117
+                2018 PHT69               0.025   0.072   0.040     0.022   0.042
+                2020 PHK76               0.069   0.071   0.056     0.067   0.065
+                2020 PHP02               0.105   0.087   0.027     0.010   0.099
+                2020 PHZ51              -0.007   0.014   0.033     0.028  -0.007
+                2022 LH244               0.182   0.287   0.245     0.272   0.286
+              hybrid-weighted 2018       0.067   0.092   0.063     0.046   0.076
+                              2020       0.056   0.057   0.039     0.035   0.053
+              T recomputed here matches the diagnostic's values (max |diff| 8.3e-17).
+
+              - W1: helps, as the rule is written. The mean is +0.035 and W is ahead in 2018
+                and 2022. The gain is the 2022 fold, as the expectation said. 2018's lead
+                (+0.012) is inside its interval and 2020 is slightly behind, so the 2-of-3
+                condition rests on one small positive fold. The expectation's likelier read
+                (no clear difference) did not happen only because 2018's point estimate is
+                above zero.
+              - W2: met. Within LH244 in 2022, W scores 0.287 against T's 0.182, level with
+                ridge + het (0.286) and above the wide path alone (0.245), so the two paths add.
+                Elsewhere W is level with T, except PHT69 2018 (+0.047) and PHP02 2020 (-0.018).
+              - W3: holds. Known hybrids rise in all three folds; the mean interval is above 0.
+              - W4: no clear difference from ridge + het. T was behind ridge + het on the
+                three-fold mean; W closes the 2022 gap (-0.103 to +0.001).
+              - W5: the wide path alone is near ridge on new hybrids (mean 0.125 vs 0.130) and
+                above it on known hybrids (0.389 vs 0.350).
+Action:       KEEP, by the pre-registered rule (W1 helps, W3 holds). The candidate recipe is
+              paper_recipe_v2 = paper_recipe_v1 + WIDE_ADDITIVE=True. Its config file and its
+              retrospective 2024 run go in a separate pre-registered entry with a ledger row,
+              reported whatever it scores. Not started: it waits for the user.
 
 ---
 
