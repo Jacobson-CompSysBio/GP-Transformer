@@ -2003,6 +2003,76 @@ Action:       KEEP, by the pre-registered rule (W1 helps, W3 holds). The candida
               retrospective 2024 run go in a separate pre-registered entry with a ledger row,
               reported whatever it scores. Not started: it waits for the user.
 
+### 2026-12-17 — paper_recipe_v2 on 2024, retrospective  [PRE-REGISTERED; GPU; 2024 labels, ledger row 14]
+Class:        retrospective report of a recipe chosen on history (EVALUATION_SPLIT.md §4 row 14). The
+              user approved it on 2026-12-17 ("pre-register the v2 2024 run and submit it").
+Question:     paper_recipe_v2, the frozen recipe plus the Wide & Deep additive marker path, was kept on
+              the year-ahead folds (entry above, 8ecd47b) before any v2 model was scored on 2024. How
+              does it score on 2024 under the LEO-free rule, against the frozen recipe's job 6156679?
+Design:       - configs/paper_recipe_v2.env: paper_recipe_v1 + WIDE_ADDITIVE=True, PAPER_RECIPE_ID
+                paper_recipe_v2.
+              - configs/paper_recipe_v2_fulldata.env: as paper_recipe_v1_fulldata.env (FULL_DATA=True,
+                every fixed checkpoint scored on 2024, ALIGNED_YIELD_SCORING=True), except that training
+                stops at epoch 400, with checkpoints every 25 epochs from 25 to 400 (16). The cosine
+                spans min(2 x 200, NUM_EPOCHS) = 400 epochs for both 401 and 1001, so up to epoch 400
+                the only difference from 6156679 is the wide path.
+              - Seeds 1-5 (training seed = LEO seed), run in order in one 4-node extended job
+                (paper_2024_cells.slurm, CELLS 1:1 ... 5:5). WANDB_INIT_TIMEOUT=300 at submit: the fold
+                job lost a run to wandb's 90 s start-up limit. It changes no training setting.
+              - V2 = equal-weight average of within-environment z-scored predictions over epochs 25-400
+                x seeds 1-5 (80 prediction sets). V1 = the same for 6156679: the 2026-12-11 entry's
+                fulldata_avg (0.322 new, 0.403 all, 0.624 known), already reported.
+              - Smoke job first: 1 node, GBS 2048, 5 epochs, seed 1, checkpoints at epochs 2 and 4 scored
+                on 2024, then the analysis end to end against smoke job 6156635 (the same settings for
+                v1). The main job is submitted only after both pass.
+Metric:       2024 macro env-PCC on new hybrids (primary); all rows and known hybrids. Scored by
+              scripts/score_predictions.py (undefined r = 0), rank-only.
+Checks (R0):  Before any 2024 score is read, for each v2 run:
+              a. check_run_against_split.py passes with full data and recipe paper_recipe_v2 (143,050
+                 training rows, LEO environments as frozen, clean commit, y_test unread);
+              b. the run name carries wide+;
+              c. seeds 1-3 start from the initial weights of the wide fold runs of the same seed (job
+                 6189795: 76c372e9..., 249da82b..., 50e4938f...). The hash does not depend on the
+                 training rows: 6156679 and 6180656 match seed by seed;
+              d. all 16 fixed checkpoints are scored, for v2 and for 6156679.
+              If any check fails, report it and read nothing. A run lost to an infrastructure failure is
+              rerun as its own cell (--rerun SEED:JOB) and disclosed.
+Reads:        scripts/compare_2024_runs.py --job <job>, committed with this entry.
+              [CHECK] V1 reproduces 6156679's fulldata_avg new-hybrid PCC (|diff| <= 1e-9), or the
+              script stops.
+              V1 (primary): V2 minus V1 on new hybrids, paired environment bootstrap, 95%:
+                - v2 better: the difference is >= +0.02 and its interval is above 0;
+                - v2 worse: the difference is <= -0.02 and its interval is below 0;
+                - otherwise, no clear difference. (The 2026-12-11 entry's R1 rule.)
+              V2: the same rule on all rows and on known hybrids.
+              V3: V2 and V1 minus ridge + het on new hybrids (AGENTS.md rule 3).
+              V4 (descriptive): V2 minus V1 per seed (16-epoch averages); within-family PCC among 2024
+                new hybrids for families of 30+ (LH287, 505 new hybrids, a tester absent from
+                2014-2023; PHP02, 454) for V2, V1, the wide path alone, ridge, ridge + het and het; the
+                wide path alone on new, all and known.
+              The all-row score is reported against the main AGENTS.md target (0.458); that is not a
+              decision rule.
+Expectation:  (stated before any run) Two pulls. On history the path helped most within a new tester's
+              family (LH244, 2022), and 2024's largest new-hybrid family has a new tester (LH287). But
+              the path is a ridge-like term, and additive ridge is weak on 2024 new hybrids (0.056,
+              against 0.243 for heterozygosity alone; reference baselines, 2026-11-11). No clear
+              difference on new hybrids is the likelier read. Known hybrids should hold or rise, as in
+              all three folds.
+Actions:      Nothing is chosen from these scores, and v2 is not changed because of them.
+              - Whatever V1 reads, v2's 2024 result is reported beside v1's with this ledger row, stating
+                that v2 was chosen on 2014-2023 alone before it was scored on 2024.
+              - V1 better: a retrospective gain in line with history.
+              - V1 no clear difference: the gain on history does not show on 2024.
+              - V1 worse: a year where history and 2024 disagree; reported with the folds in the limits
+                section.
+              - Which recipe heads the paper is the user's decision; cv00 AGENTS.md names v1 today. If
+                the headline moves to v2, the paper says v2's 2024 score was known when it moved.
+Cost:         Training to epoch 400 is about 40% of 6156679's 3 h 04 min per seed (~75 min), plus 16
+              2024 scorings at ~1.2 min: about 1.6 h per seed, 8 h for five, in a 12 h allocation. The
+              smoke job takes about 10 min on one node.
+2024 labels:  5 x 16 scorings and the averages above, EVALUATION_SPLIT.md §4 row 14. The smoke job
+              scores two throwaway checkpoints on 2024 as well.
+
 ---
 
 ## 5. Code appendix (reference skeletons — adapt to live `config`/signatures)
