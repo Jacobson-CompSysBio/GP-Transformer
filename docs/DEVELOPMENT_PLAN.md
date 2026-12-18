@@ -2072,6 +2072,72 @@ Cost:         Training to epoch 400 is about 40% of 6156679's 3 h 04 min per see
               smoke job takes about 10 min on one node.
 2024 labels:  5 x 16 scorings and the averages above, EVALUATION_SPLIT.md §4 row 14. The smoke job
               scores two throwaway checkpoints on 2024 as well.
+Run log:      All at f9f222a, clean tree.
+              - Smoke 6193046 (2026-12-17 11:49-11:55, 1 node, GBS 2048, 5 epochs, seed 1) passed: the
+                run name carried wide+, its initial weights matched fold seed 1 (76c372e9), and the
+                analysis ran end to end against smoke job 6156635 (scores not meaningful).
+              - Main job 6193075, 4 extended nodes, submitted 2026-12-17 11:57, ran 20:03-04:27 (8 h 24 min),
+                inside the 12 h limit. All five cells finished and each logged a clean tree at f9f222a.
+                Seed 1 took 2 h 14 min: a 25 min start-up, 73 min of training, and a 15 min first 2024
+                scoring on a cold node (Lustre stat() calls), then about 45 s per scoring. Seeds 2-5 took
+                1 h 32-33 min each. No cell was rerun.
+              - Six short bash steps (6193075.1-.6, 21:57-21:58, 1-22 s; one failed, one cancelled) were
+                attached to the allocation from outside the cell script during seed 1's slow first
+                scoring. They ran no training or scoring, and the cell logs show no effect.
+              - No 2024 score was read before the job ended: at 22:15 the user chose to wait for all five
+                seeds rather than look at seed 1.
+              - Analysis: compare_2024_runs.py --job 6193075 at f9f222a, login node, 52 s, 2026-12-18.
+                Output data/results/v2_2024/6193075_vs_6156679; log logs/compare_2024_v2_6193075.log.
+Outcome:      R0: all five runs pass. Seeds 1-3 start from the wide fold runs' initial weights
+              (76c372e9, 249da82b, 50e4938f); seeds 4 and 5 hash ee51ba85 and c4f61d1b. [CHECK]: V1
+              reproduces 6156679's fulldata_avg new-hybrid PCC exactly (|diff| 0).
+
+              2024 macro env-PCC [95% env bootstrap]  new                   all                   known
+              V2: v2, epochs 25-400 x seeds 1-5   0.312 [0.269, 0.357]  0.394 [0.353, 0.436]  0.603 [0.536, 0.670]
+              V1: 6156679 fulldata_avg            0.322 [0.290, 0.353]  0.403 [0.371, 0.434]  0.624 [0.562, 0.685]
+              wide path alone                     0.166                 0.308                 0.589
+              ridge + het                         0.260                 0.324                 0.474
+              het alone                           0.243                 0.201                 0.139
+              ridge                               0.056                 0.205                 0.471
+
+              Paired differences [95% environment bootstrap], environments ahead of 22:
+              V1  V2 - V1, new             -0.009 [-0.037, +0.018]   12   no clear difference
+              V2  V2 - V1, all             -0.009 [-0.027, +0.011]   11   no clear difference
+                  V2 - V1, known           -0.021 [-0.042, -0.00003]  8   v2 worse
+              V3  V2 - ridge + het, new    +0.053 [+0.026, +0.079]   18
+                  V1 - ridge + het, new    +0.062 [+0.035, +0.093]   19
+
+              V4 per seed, V2 - V1 (16-epoch averages of the same seed):
+                  seed        1       2       3       4       5
+                  new      -0.018  +0.022  +0.011  -0.017  -0.001
+                  all      -0.019  +0.007  -0.009  +0.001  +0.009
+                  known    -0.013  -0.050  -0.057  +0.013  +0.001
+              V4 within-family PCC among 2024 new hybrids (families of 30+ new hybrids, environments
+              with 10+ of them):
+                  tester (hybrids, envs)   V2     V1    wide path  ridge  ridge + het  het
+                  LH287 (505, 13)         0.288  0.268    0.145    0.087     0.265    0.208
+                  PHP02 (454, 15)         0.303  0.308    0.128    0.041     0.266    0.274
+
+              - V1: no clear difference, the expectation's likelier read. V2 is 0.009 below V1 on new
+                hybrids and ahead in 12 of 22 environments; per seed the difference runs from -0.018 to
+                +0.022, with v2 ahead for 2 of 5 seeds.
+              - V2: no clear difference on all rows. On known hybrids v2 is worse by the rule, at its
+                narrowest margin (-0.021; upper bound -0.00003). Seeds 2 and 3 carry it (-0.050, -0.057);
+                seeds 1, 4 and 5 are within 0.013. Known hybrids rose in all three folds (mean +0.047),
+                so 2024 is the first year where they fall.
+              - V3: both recipes stay ahead of ridge + het on new hybrids.
+              - V4: within LH287, 2024's new tester, v2 gains +0.020 over v1, far less than the +0.105
+                within LH244 in 2022. The 2022 gain came where marker models led the network within the
+                family (ridge 0.272 vs 0.182); within LH287 ridge is weak (0.087) and v1 already matches
+                ridge + het (0.268 vs 0.265), so the path had little to add. The wide path alone ranks
+                new hybrids at 0.166, above ridge (0.056) and below het alone (0.243).
+              - The main AGENTS.md target is 0.458 on all rows; v2 scores 0.394 and v1 0.403. Not a
+                decision rule.
+Action:       As pre-registered for V1 no clear difference: the gain on history does not show on 2024.
+              v2's 2024 result is reported beside v1's with ledger row 14, stating that v2 was chosen on
+              2014-2023 alone before it was scored on 2024. The known-hybrid drop (rising on every fold,
+              falling on 2024) goes into the limits section with the folds. Nothing is chosen from these
+              scores. Which recipe heads the paper stays the user's decision; cv00 AGENTS.md names v1.
 
 ---
 
