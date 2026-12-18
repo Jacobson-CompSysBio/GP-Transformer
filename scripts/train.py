@@ -149,6 +149,16 @@ def main():
     if val_scheme is None:
         val_scheme = "leo" if leo_val else "year"
     val_scheme = str(val_scheme).strip().lower()
+    # Full-data training: the LEO environments stay in training and the LEO split becomes an
+    # in-sample monitor, so nothing is held out and nothing selects a checkpoint from it.
+    full_data = _get_arg_or_env("full_data", "FULL_DATA", False, str2bool)
+    if full_data and val_scheme != "leo":
+        raise ValueError(f"FULL_DATA=True needs val_scheme 'leo' (got {val_scheme!r})")
+    # Fixed-epoch checkpoints (epoch_XXXX.pt) and training past early stopping. After early
+    # stopping fires, best_leo.pt stays at the epoch the recipe would have kept, and training
+    # continues until MIN_EPOCHS so the fixed-epoch checkpoints exist for every run.
+    checkpoint_epochs = {int(e) for e in str(os.getenv("CHECKPOINT_EPOCHS", "")).replace(",", " ").split()}
+    min_epochs = _get_arg_or_env("min_epochs", "MIN_EPOCHS", 0, int)
     if val_scheme == "same_tester_novel_cross":
         val_scheme = "proxy_same_tester"
     proxy_validation_mode = str(
@@ -241,6 +251,7 @@ def main():
         leo_val=leo_val,
         leo_val_fraction=leo_val_fraction,
         leo_seed=args.seed,
+        leo_train_on_val_envs=full_data,
         val_scheme=val_scheme,
         proxy_tester=proxy_tester,
         proxy_holdout_frac=proxy_holdout_frac,
@@ -257,6 +268,9 @@ def main():
     if is_main(rank) and val_scheme == "leo":
         print(f"[INFO] Train samples: {len(train_ds):,}, Train envs: {train_ds.env_id_tensor.unique().numel()}")
         print(f"[INFO] LEO val envs: {len(leo_val_envs) if leo_val_envs else 0}")
+        if full_data:
+            print("[INFO] FULL_DATA: the LEO environments are also in training; their scores are an "
+                  "in-sample monitor, and best_leo.pt is not a held-out selection")
     if is_main(rank) and val_scheme == "proxy_same_tester":
         print(f"[INFO] Proxy diagnostics: {json.dumps(train_ds.proxy_info, sort_keys=True)}")
     
@@ -623,6 +637,9 @@ def main():
                              "envccc_weight": envccc_weight,
                              "huber_weight": huber_weight,
                              "huber_delta": huber_delta,
+                             "full_data": full_data,
+                             "min_epochs": min_epochs,
+                             "checkpoint_epochs": sorted(checkpoint_epochs),
                              "calibration_ramp_zero_at_start": calibration_ramp_zero_at_start,
                              "contrastive_warmup_epochs": contrastive_warmup_epochs,
                              "contrastive_ramp_epochs": contrastive_ramp_epochs,
@@ -665,6 +682,7 @@ def main():
     best_val_env_pcc = -float("inf")
     best_val_total_env_mse = float("inf")
     last_improved = 0
+    leo_selection_closed_epoch = None  # epoch at which early stopping fired (rank 0)
     iter_num = 0
     t0 = time.time()
     if is_main(rank):
@@ -688,6 +706,94 @@ def main():
             rank_pred = preds.get("rank", total_pred)
             return total_pred, rank_pred
         return preds, preds
+
+    def _run_id():
+        try:
+            return run.id
+        except NameError:  # only rank 0 creates the W&B run
+            return None
+
+    def _build_checkpoint(epoch_num, val_loss_value, val_env_pcc):
+        # collect env scaler and y scalers
+        env_scaler_payload = {
+            "mean": env_scaler.mean_.tolist(),
+            "scale": env_scaler.scale_.tolist(),
+            "var": env_scaler.var_.tolist(),
+            "n_features_in": int(train_ds.scaler.n_features_in_),
+            "feature_names_in": list(train_ds.e_cols)
+        }
+
+        label_scalers_payload = None
+        if hasattr(train_ds, 'label_scalers') and train_ds.label_scalers:
+            label_scalers_payload = {
+                k: {"mean": float(v.mean), "std": float(v.std)}
+                for k, v in train_ds.label_scalers.items()
+            }
+        marker_stats_payload = None
+        if getattr(train_ds, "marker_stats", None):
+            marker_stats_payload = {
+                "p": train_ds.marker_stats["p"].tolist(),
+                "scale": train_ds.marker_stats["scale"].tolist(),
+                "valid": train_ds.marker_stats["valid"].tolist(),
+                "columns": list(train_ds.marker_stats["columns"]),
+            }
+
+        return {
+            "model": model.module.state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "epoch": epoch_num,
+            "val_loss": val_loss_value,
+            "val_env_avg_pearson": val_env_pcc,
+            "config": {
+                "g_enc": args.g_enc,
+                "e_enc": args.e_enc,
+                "ld_enc": args.ld_enc,
+                "gxe_enc": args.gxe_enc,
+                "g_encoder_type": g_encoder_type,
+                "full_transformer": args.full_transformer,
+                "full_tf_mlp_type": full_tf_mlp_type,
+                "block_size": config.block_size,
+                "n_env_fts": config.n_env_fts,
+                "g_layers": args.g_layers,
+                "ld_layers": args.ld_layers,
+                "mlp_layers": args.mlp_layers,
+                "gxe_layers": args.gxe_layers,
+                "n_head": args.heads,
+                "n_embd": args.emb_size,
+                "moe_num_experts": moe_num_experts,
+                "moe_top_k": moe_top_k,
+                "moe_expert_hidden_dim": moe_expert_hidden_dim,
+                "moe_shared_expert": moe_shared_expert,
+                "moe_shared_expert_hidden_dim": moe_shared_expert_hidden_dim,
+                "moe_loss_weight": moe_loss_weight,
+                "g_input_type": g_input_type,
+                "env_categorical_mode": env_categorical_mode,
+                "env_cat_embeddings": (env_categorical_mode == "onehot"),
+                "val_scheme": val_scheme,
+                "proxy_tester": proxy_tester if val_scheme == "proxy_same_tester" else None,
+                "proxy_holdout_frac": proxy_holdout_frac if val_scheme == "proxy_same_tester" else None,
+                "proxy_validation_mode": proxy_validation_mode,
+                "proxy_disjoint_from_leo": proxy_disjoint_from_leo,
+                "proxy_diagnostic_info": (
+                    proxy_val_ds.proxy_info
+                    if proxy_val_ds is not None and proxy_val_ds.proxy_info is not None
+                    else None
+                ),
+                "loss": args.loss,
+                "loss_weights": args.loss_weights,
+                "scale_targets": args.scale_targets,
+                "calibration_mode": calibration_mode,
+                "use_parent_embeddings": use_parent_embeddings,
+                "use_dual_channel": use_dual_channel,
+                "n_parents": train_ds.n_parents,
+            },
+            "env_scaler": env_scaler_payload,
+            "y_scalers": label_scalers_payload,
+            "marker_stats": marker_stats_payload,
+            "parent_vocab": parent_vocab,
+            "run": {"id": _run_id(),
+                    "name": wandb_run_name}
+        }
 
     ### training loop ###
     for epoch_num in range(max_epochs):
@@ -1042,90 +1148,13 @@ def main():
             elif not math.isfinite(best_val_env_pcc) and (val_loss_value < best_val_loss):
                 improved = True
 
-            if improved:
+            if leo_selection_closed_epoch is not None:
+                pass  # training on past early stopping: best_leo.pt keeps the recipe's choice
+            elif improved:
                 best_val_loss = val_loss_value
                 best_val_env_pcc = val_env_pcc
                 last_improved = 0
-                # collect env scaler and y scalers
-                env_scaler_payload = {
-                    "mean": env_scaler.mean_.tolist(),
-                    "scale": env_scaler.scale_.tolist(),
-                    "var": env_scaler.var_.tolist(),
-                    "n_features_in": int(train_ds.scaler.n_features_in_),
-                    "feature_names_in": list(train_ds.e_cols)
-                }
-
-                label_scalers_payload = None
-                if hasattr(train_ds, 'label_scalers') and train_ds.label_scalers:
-                    label_scalers_payload = {
-                        k: {"mean": float(v.mean), "std": float(v.std)}
-                        for k, v in train_ds.label_scalers.items()
-                    }
-                marker_stats_payload = None
-                if getattr(train_ds, "marker_stats", None):
-                    marker_stats_payload = {
-                        "p": train_ds.marker_stats["p"].tolist(),
-                        "scale": train_ds.marker_stats["scale"].tolist(),
-                        "valid": train_ds.marker_stats["valid"].tolist(),
-                        "columns": list(train_ds.marker_stats["columns"]),
-                    }
-
-                ckpt = {
-                    "model": model.module.state_dict(),
-                    "optimizer": optimizer.state_dict(),
-                    "epoch": epoch_num,
-                    "val_loss": val_loss_value,
-                    "val_env_avg_pearson": val_env_pcc,
-                    "config": {
-                        "g_enc": args.g_enc,
-                        "e_enc": args.e_enc,
-                        "ld_enc": args.ld_enc,
-                        "gxe_enc": args.gxe_enc,
-                        "g_encoder_type": g_encoder_type,
-                        "full_transformer": args.full_transformer,
-                        "full_tf_mlp_type": full_tf_mlp_type,
-                        "block_size": config.block_size,
-                        "n_env_fts": config.n_env_fts,
-                        "g_layers": args.g_layers,
-                        "ld_layers": args.ld_layers,
-                        "mlp_layers": args.mlp_layers,
-                        "gxe_layers": args.gxe_layers,
-                        "n_head": args.heads,
-                        "n_embd": args.emb_size,
-                        "moe_num_experts": moe_num_experts,
-                        "moe_top_k": moe_top_k,
-                        "moe_expert_hidden_dim": moe_expert_hidden_dim,
-                        "moe_shared_expert": moe_shared_expert,
-                        "moe_shared_expert_hidden_dim": moe_shared_expert_hidden_dim,
-                        "moe_loss_weight": moe_loss_weight,
-                        "g_input_type": g_input_type,
-                        "env_categorical_mode": env_categorical_mode,
-                        "env_cat_embeddings": (env_categorical_mode == "onehot"),
-                        "val_scheme": val_scheme,
-                        "proxy_tester": proxy_tester if val_scheme == "proxy_same_tester" else None,
-                        "proxy_holdout_frac": proxy_holdout_frac if val_scheme == "proxy_same_tester" else None,
-                        "proxy_validation_mode": proxy_validation_mode,
-                        "proxy_disjoint_from_leo": proxy_disjoint_from_leo,
-                        "proxy_diagnostic_info": (
-                            proxy_val_ds.proxy_info
-                            if proxy_val_ds is not None and proxy_val_ds.proxy_info is not None
-                            else None
-                        ),
-                        "loss": args.loss,
-                        "loss_weights": args.loss_weights,
-                        "scale_targets": args.scale_targets,
-                        "calibration_mode": calibration_mode,
-                        "use_parent_embeddings": use_parent_embeddings,
-                        "use_dual_channel": use_dual_channel,
-                        "n_parents": train_ds.n_parents,
-                    },
-                    "env_scaler": env_scaler_payload,
-                    "y_scalers": label_scalers_payload,
-                    "marker_stats": marker_stats_payload,
-                    "parent_vocab": parent_vocab,
-                    "run": {"id": run.id if 'run' in locals() else None,
-                            "name": wandb_run_name}
-                }
+                ckpt = _build_checkpoint(epoch_num, val_loss_value, val_env_pcc)
                 ckpt_path = Path("checkpoints") / wandb_run_name / f"checkpoint_{epoch_num:04d}.pt"
                 torch.save(ckpt, ckpt_path)
                 shutil.copy2(ckpt_path, run_ckpt_dir / "best_leo.pt")
@@ -1172,13 +1201,24 @@ def main():
             else:
                 last_improved += 1
                 print(f"Validation has not improved in {last_improved} steps")
-        
+
+            if epoch_num in checkpoint_epochs:
+                torch.save(_build_checkpoint(epoch_num, val_loss_value, val_env_pcc),
+                           run_ckpt_dir / f"epoch_{epoch_num:04d}.pt")
+
         # create a stop flag so all ranks stop training
         stop_flag = torch.tensor([0], device=device)
         if is_main(rank):
             if last_improved > early_stop:
-                print(f"*** no improvement for {early_stop} steps, stopping ***")
-                stop_flag[0] = 1
+                if leo_selection_closed_epoch is None:
+                    leo_selection_closed_epoch = epoch_num
+                    run.summary["leo_selection_closed_epoch"] = int(epoch_num)
+                    if epoch_num < min_epochs:
+                        print(f"*** no improvement for {early_stop} steps at epoch {epoch_num}: best_leo.pt is "
+                              f"final; training on to epoch {min_epochs} for fixed-epoch checkpoints ***")
+                if epoch_num >= min_epochs:
+                    print(f"*** no improvement for {early_stop} steps, stopping ***")
+                    stop_flag[0] = 1
         # broadcast stop flag to all ranks
         dist.broadcast(stop_flag, src=0)
         if stop_flag.item() == 1:

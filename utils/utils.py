@@ -1,5 +1,6 @@
 import argparse
 import os
+import re
 import sys
 import torch
 import random
@@ -23,6 +24,17 @@ class LabelScaler:
         if isinstance(z, torch.Tensor):
             z = z.detach().cpu().numpy()
         return np.asarray(z) * (self.std + 1e-8) + self.mean
+
+CHECKPOINT_ALIASES = ("best_leo", "best_scale", "latest")
+
+
+def checkpoint_tag_arg(value: str) -> str:
+    """Accept a checkpoint alias or a fixed-epoch tag (epoch_NNNN, from CHECKPOINT_EPOCHS)."""
+    if value in CHECKPOINT_ALIASES or re.fullmatch(r"epoch_\d{4,}", value):
+        return value
+    raise argparse.ArgumentTypeError(
+        f"invalid checkpoint tag {value!r}: use one of {', '.join(CHECKPOINT_ALIASES)} or epoch_NNNN")
+
 
 def str2bool(v):
     if isinstance(v, bool):
@@ -155,9 +167,9 @@ def parse_args():
                    help="Debug only: skip optimizer step.")
     p.add_argument("--debug_no_autocast", type=str2bool, default=None,
                    help="Debug only: disable bf16 autocast for the training step.")
-    p.add_argument("--checkpoint_tag", type=str, default=None,
-                   choices=["best_leo", "best_scale", "latest"],
-                   help="Eval-only checkpoint alias to load from checkpoint_manifest.json or alias file.")
+    p.add_argument("--checkpoint_tag", type=checkpoint_tag_arg, default=None,
+                   help="Eval-only checkpoint to load: an alias (best_leo, best_scale, latest) from "
+                        "checkpoint_manifest.json, or a fixed-epoch checkpoint epoch_NNNN.")
     p.add_argument('--checkpoint_dir', type=str, required=False,
                    help='Directory from train.py for this run')
     args = p.parse_args()
@@ -233,7 +245,9 @@ def make_run_name(args) -> str:
     else:
         env_cat_mode = "drop"
     envcat = "env1h+" if env_cat_mode == "onehot" else ""
-    
+    # full-data runs train on the LEO environments too; never share a name with held-out runs
+    envcat += "fulldata+" if _get_arg_env("full_data", "FULL_DATA", False, str2bool) else ""
+
     if (not full_transformer) and (args.gxe_enc in ["tf", "mlp", "cnn"]):
         gxe = f"{args.gxe_enc}+"
     else:
