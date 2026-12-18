@@ -23,6 +23,7 @@ from transformers.models.bert.configuration_bert import BertConfig
 
 from .utils import *
 from .data_integrity import extract_hybrid_series
+from .backtest import load_backtest_fold_masks
 
 # categorical environment columns in X_* files
 ENV_CATEGORICAL_COLS = ("Irrigated", "Treatment", "Previous_Crop")
@@ -265,6 +266,8 @@ class GxE_Dataset(Dataset):
                  proxy_seed: int = 1,
                  proxy_val_parent1s: Optional[set[str]] = None,
                  proxy_disjoint_from_leo: bool = False,
+                 backtest_assignments_path: Optional[str] = None,
+                 backtest_fold_id: Optional[str] = None,
                  parent_vocab: Optional[Dict[str, int]] = None,
                  decomposition_path: Optional[str] = None,
                  decomposition_payload: Optional[Dict[str, object]] = None,
@@ -272,7 +275,8 @@ class GxE_Dataset(Dataset):
         
         """
         Parameters:
-            split (str): 'train' (2014-2022), 'val' (2023), 'test' (2024), or 'sub'
+            split (str): 'train' (2014-2022), 'val' (2023), 'test' (2024), 'sub', or
+                'outer_val' (a fold's held-out rows; scored only after training)
             data_path (str): path to data directory
             residual (bool): if True, return residual targets; else return total targets
             scaler (StandardScaler|None): if None and split=='train', fit here; otherwise reuse passed scaler
@@ -288,14 +292,21 @@ class GxE_Dataset(Dataset):
             leo_val_fraction (float): fraction of environments to hold out for LEO val
             leo_seed (int): random seed for LEO environment selection
             leo_train_on_val_envs (bool): full-data training: the train split keeps the LEO
-                environments, so the val split is an in-sample monitor, not a holdout.
-            val_scheme (str): one of 'year', 'leo', or 'proxy_same_tester'
+                environments, so the val split is an in-sample monitor, not a holdout. With
+                val_scheme='backtest' this applies to the inner LEO environments; the fold's
+                held-out rows stay held out.
+            val_scheme (str): one of 'year', 'leo', 'proxy_same_tester', or 'backtest'
             proxy_tester (str): tester used for proxy_same_tester validation
             proxy_holdout_frac (float): fraction of proxy-tester parent1 groups to hold out
             proxy_seed (int): seed for proxy holdout group sampling
             proxy_val_parent1s (Optional[set[str]]): precomputed proxy held-out parent1 groups
             proxy_disjoint_from_leo (bool): if True and leo_val_envs is provided,
                 exclude proxy rows from the LEO validation environments
+            backtest_assignments_path (Optional[str]): fold_id,row_index,role[,id] CSV for
+                val_scheme='backtest' (scripts/build_forward_folds.py); row_index is the
+                zero-based physical X_train row. The fold's 'train' rows are split by inner
+                LEO into train/val; its 'validation' rows form the outer_val split.
+            backtest_fold_id (Optional[str]): fold_id selected from the assignments file
             parent_vocab (Optional[Dict[str, int]]): train-fitted parent vocabulary, with 0 reserved for UNK
             decomposition_path (Optional[str]): JSON from fit_decomposition.py for SINN-style targets
             decomposition_payload (Optional[Dict[str, object]]): pre-loaded decomposition dict
@@ -309,8 +320,18 @@ class GxE_Dataset(Dataset):
         self.val_scheme = str(val_scheme).strip().lower()
         if self.leo_val and self.val_scheme == "year":
             self.val_scheme = "leo"
-        if self.val_scheme not in {"year", "leo", "proxy_same_tester"}:
+        if self.val_scheme not in {"year", "leo", "proxy_same_tester", "backtest"}:
             raise ValueError(f"Unsupported val_scheme='{val_scheme}'")
+        if split == "outer_val" and self.val_scheme != "backtest":
+            raise ValueError("split='outer_val' requires val_scheme='backtest'")
+        self.backtest_assignments_path = backtest_assignments_path
+        self.backtest_fold_id = str(backtest_fold_id).strip() if backtest_fold_id is not None else None
+        self.backtest_info: Optional[Dict[str, object]] = None
+        if self.val_scheme == "backtest" and split in ("train", "val", "outer_val"):
+            if not self.backtest_assignments_path or not self.backtest_fold_id:
+                raise ValueError(
+                    "val_scheme='backtest' requires both backtest_assignments_path and backtest_fold_id"
+                )
         self.proxy_tester = str(proxy_tester).strip()
         self.proxy_holdout_frac = float(proxy_holdout_frac)
         self.proxy_seed = int(proxy_seed)
@@ -332,7 +353,7 @@ class GxE_Dataset(Dataset):
         if split == 'train':
             x_path = data_path + 'X_train.csv'
             y_path = data_path + 'y_train.csv'
-        elif split == 'val':
+        elif split in ('val', 'outer_val'):
             x_path = data_path + 'X_train.csv'
             y_path = data_path + 'y_train.csv'
         elif split == 'test':
@@ -364,6 +385,8 @@ class GxE_Dataset(Dataset):
         x_raw['Year'] = x_raw['Env'].astype(str).apply(_env_year_from_str)
         x_raw["Hybrid"] = extract_hybrid_series(x_raw["id"], x_raw["Env"], source=f"X_{split}")
         x_raw['parent1'], x_raw['parent2'] = split_hybrid_parents(x_raw['Hybrid'])
+        # replicated plots share ids, so folds key rows by physical position
+        x_raw['__physical_row_index'] = np.arange(len(x_raw), dtype=np.int64)
 
         ### SPLIT MASK (ROLLING SETUP DEFAULTS) ###
         # LEO validation: hold out entire environments (not years)
@@ -427,6 +450,41 @@ class GxE_Dataset(Dataset):
                 keep_mask = pre_test_mask & ~in_proxy_val
             else:
                 keep_mask = pre_test_mask & in_proxy_val
+        elif self.val_scheme == "backtest" and split in ("train", "val", "outer_val"):
+            fold_masks, self.backtest_info = load_backtest_fold_masks(
+                self.backtest_assignments_path, self.backtest_fold_id, n_rows=len(x_raw), ids=x_raw['id'],
+            )
+            fold_train_mask = pd.Series(fold_masks["train"], index=x_raw.index)
+            fold_validation_mask = pd.Series(fold_masks["validation"], index=x_raw.index)
+            if bool(((fold_train_mask | fold_validation_mask) & (x_raw['Year'] >= 2024)).any()):
+                raise ValueError("Fold assignments must reference historical X_train rows only")
+
+            if split == "outer_val":
+                # the fold's held-out rows: never seen by training or early stopping
+                self.leo_val_envs = None
+                keep_mask = fold_validation_mask
+            else:
+                if not 0.0 < float(leo_val_fraction) < 1.0:
+                    raise ValueError(f"Inner LEO requires 0 < leo_val_fraction < 1 (got {leo_val_fraction})")
+                if leo_val_envs is None:
+                    # inner LEO environments are drawn from the fold's training rows only
+                    leo_val_envs = compute_leo_val_envs(
+                        x_raw.loc[fold_train_mask], test_year=2024,
+                        val_fraction=leo_val_fraction, seed=leo_seed,
+                    )
+                self.leo_val_envs = set(leo_val_envs)
+                in_leo_env = x_raw['Env'].isin(self.leo_val_envs)
+                inner_train_mask = fold_train_mask if self.leo_train_on_val_envs else fold_train_mask & ~in_leo_env
+                inner_val_mask = fold_train_mask & in_leo_env
+                if bool(((inner_train_mask | inner_val_mask) & fold_validation_mask).any()):
+                    raise RuntimeError("Fold leakage guard: held-out rows entered an inner split")
+                keep_mask = inner_train_mask if split == "train" else inner_val_mask
+                self.backtest_info.update({
+                    "full_data": self.leo_train_on_val_envs,
+                    "inner_leo_seed": int(leo_seed),
+                    "inner_val_envs": sorted(str(e) for e in self.leo_val_envs),
+                    "n_inner_train_rows": int(inner_train_mask.sum()),
+                })
         else:
             self.leo_val_envs = None
             if split == "train":
@@ -448,7 +506,8 @@ class GxE_Dataset(Dataset):
                              "Ensue X_* and y_* have identical row order.")
 
         # separate metadata
-        self.meta = x_filt[['id', 'Env', 'Year', 'Hybrid', 'parent1', 'parent2']].copy()
+        self.meta = x_filt[['id', 'Env', 'Year', 'Hybrid', 'parent1', 'parent2', '__physical_row_index']].copy()
+        self.meta = self.meta.rename(columns={'__physical_row_index': 'row_index'})
 
         ### CATEGORICAL ENV MAPPING FOR ENVWISE LOSSES ###
         # use *only* filtered envs so codes match indices
@@ -481,7 +540,7 @@ class GxE_Dataset(Dataset):
         # drop metadata and accidental columns. parent1/parent2 are derived into x_raw
         # above; leaving them in shifts the first env covariates into the marker block.
         feature_df = x_filt.drop(
-            columns=['id', 'Env', 'Year', 'Hybrid', 'parent1', 'parent2', 'Yield_Mg_ha'],
+            columns=['id', 'Env', 'Year', 'Hybrid', 'parent1', 'parent2', '__physical_row_index', 'Yield_Mg_ha'],
             errors='ignore',
         )
 
@@ -713,6 +772,8 @@ class GxE_Dataset(Dataset):
 
         if not self.residual_flag:
             y_dict = {"y": y_total, "env_id": env_id, "hybrid_id": hybrid_id}
+            if self.split == "outer_val":
+                y_dict["row_index"] = torch.tensor(int(self.meta["row_index"].iloc[index]), dtype=torch.long)
             if self.has_decomposition:
                 y_dict["g_hat"] = torch.tensor([self.decomp_g.iloc[index]], dtype=torch.float32)
                 y_dict["e_hat"] = torch.tensor([self.decomp_e.iloc[index]], dtype=torch.float32)

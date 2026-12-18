@@ -125,8 +125,12 @@ def parse_args():
     p.add_argument("--min_samples_per_env", type=int, default=32,
                    help="Minimum samples per environment in each batch for env-stratified sampling")
     p.add_argument("--val_scheme", type=str, default=None,
-                   choices=["year", "leo", "proxy_same_tester"],
+                   choices=["year", "leo", "proxy_same_tester", "backtest"],
                    help="Validation scheme. If unset, --leo_val True maps to 'leo', otherwise 'year'.")
+    p.add_argument("--backtest_assignments_path", type=str, default=None,
+                   help="fold_id,row_index,role(,id) CSV for val_scheme=backtest (scripts/build_forward_folds.py).")
+    p.add_argument("--backtest_fold_id", type=str, default=None,
+                   help="Fold to train on from the assignments file.")
     p.add_argument("--leo_val", type=str2bool, default=False,
                    help="Use Leave-Environment-Out validation (hold out entire environments, not years)")
     p.add_argument("--leo_val_fraction", type=float, default=0.15,
@@ -212,6 +216,9 @@ def make_run_name(args) -> str:
     elif val_scheme == "proxy_same_tester":
         proxy_tester = str(getattr(args, "proxy_tester", "PHP02")).strip().lower()
         valtag = f"proxy{proxy_tester}+"
+    elif val_scheme == "backtest":
+        fold_id = _get_arg_env("backtest_fold_id", "BACKTEST_FOLD_ID", None, str)
+        valtag = f"bt-{fold_id}+" if fold_id else "bt+"
     else:
         valtag = ""
     cal = "affcal+" if getattr(args, "calibration_mode", "none") == "env_affine" else ""

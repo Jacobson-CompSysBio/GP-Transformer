@@ -32,6 +32,9 @@ from utils.loss import (
 )
 from utils.utils import *
 from utils.utils import EnvStratifiedSampler, str2bool
+from utils.backtest import order_outer_predictions
+from utils.scoring import prediction_metrics
+import pandas as pd
 
 load_dotenv()
 os.environ["WANDB_PROJECT"] = os.getenv("WANDB_PROJECT")
@@ -151,9 +154,19 @@ def main():
     val_scheme = str(val_scheme).strip().lower()
     # Full-data training: the LEO environments stay in training and the LEO split becomes an
     # in-sample monitor, so nothing is held out and nothing selects a checkpoint from it.
+    # With val_scheme='backtest' the inner LEO environments stay in training and the fold's
+    # held-out rows stay held out.
     full_data = _get_arg_or_env("full_data", "FULL_DATA", False, str2bool)
-    if full_data and val_scheme != "leo":
-        raise ValueError(f"FULL_DATA=True needs val_scheme 'leo' (got {val_scheme!r})")
+    if full_data and val_scheme not in ("leo", "backtest"):
+        raise ValueError(f"FULL_DATA=True needs val_scheme 'leo' or 'backtest' (got {val_scheme!r})")
+    # Folds over historical rows (scripts/build_forward_folds.py): train on the fold's training
+    # rows, then score best_leo.pt and every fixed-epoch checkpoint on its held-out rows.
+    backtest_assignments_path = _get_arg_or_env(
+        "backtest_assignments_path", "BACKTEST_ASSIGNMENTS_PATH", None, str
+    )
+    backtest_fold_id = _get_arg_or_env("backtest_fold_id", "BACKTEST_FOLD_ID", None, str)
+    if val_scheme == "backtest" and (not backtest_assignments_path or not backtest_fold_id):
+        raise ValueError("VAL_SCHEME=backtest requires BACKTEST_ASSIGNMENTS_PATH and BACKTEST_FOLD_ID")
     # Fixed-epoch checkpoints (epoch_XXXX.pt) and training past early stopping. After early
     # stopping fires, best_leo.pt stays at the epoch the recipe would have kept, and training
     # continues until MIN_EPOCHS so the fixed-epoch checkpoints exist for every run.
@@ -257,6 +270,8 @@ def main():
         proxy_holdout_frac=proxy_holdout_frac,
         proxy_seed=proxy_seed,
         proxy_disjoint_from_leo=proxy_disjoint_from_leo,
+        backtest_assignments_path=backtest_assignments_path,
+        backtest_fold_id=backtest_fold_id,
     )
     env_scaler = train_ds.scaler
     y_scalers = train_ds.label_scalers
@@ -291,9 +306,15 @@ def main():
         proxy_seed=proxy_seed,
         proxy_val_parent1s=proxy_val_parent1s,
         proxy_disjoint_from_leo=proxy_disjoint_from_leo,
+        backtest_assignments_path=backtest_assignments_path,
+        backtest_fold_id=backtest_fold_id,
         parent_vocab=parent_vocab,
     )
-    
+
+    if is_main(rank) and val_scheme == "backtest":
+        print(f"[INFO] Fold {backtest_fold_id}: {json.dumps(train_ds.backtest_info, sort_keys=True, default=str)}")
+        print(f"[INFO] Inner LEO val: n={len(val_ds):,}, envs={val_ds.env_id_tensor.unique().numel()}"
+              + (" (also trained on: FULL_DATA)" if full_data else ""))
     if is_main(rank) and val_scheme == "leo":
         print(f"[INFO] Val samples: {len(val_ds):,}, Val envs: {val_ds.env_id_tensor.unique().numel()}")
     if is_main(rank) and val_scheme == "proxy_same_tester":
@@ -638,6 +659,7 @@ def main():
                              "huber_weight": huber_weight,
                              "huber_delta": huber_delta,
                              "full_data": full_data,
+                             "backtest_fold_id": backtest_fold_id,
                              "min_epochs": min_epochs,
                              "checkpoint_epochs": sorted(checkpoint_epochs),
                              "calibration_ramp_zero_at_start": calibration_ramp_zero_at_start,
@@ -794,6 +816,68 @@ def main():
             "run": {"id": _run_id(),
                     "name": wandb_run_name}
         }
+
+    ### fold scoring (val_scheme='backtest') ###
+    # The held-out rows are built after training and only ever scored: they never feed the loss,
+    # early stopping or checkpoint selection.
+    outer_cache = {}
+
+    def outer_dataset():
+        if "ds" not in outer_cache:
+            outer_cache["ds"] = GxE_Dataset(
+                split="outer_val",
+                data_path="data/maize_data_2014-2023_vs_2024_v2/",
+                scaler=env_scaler,
+                y_scalers=y_scalers,
+                scale_targets=args.scale_targets,
+                g_input_type=g_input_type,
+                env_categorical_mode=env_categorical_mode,
+                marker_stats=marker_stats,
+                val_scheme="backtest",
+                backtest_assignments_path=backtest_assignments_path,
+                backtest_fold_id=backtest_fold_id,
+                parent_vocab=parent_vocab,
+            )
+        return outer_cache["ds"]
+
+    @torch.no_grad()
+    def score_outer():
+        """Collective: every rank must call. Returns the held-out predictions on rank 0, else None."""
+        outer_ds = outer_dataset()
+        # strided shards without DistributedSampler padding, so every row is predicted exactly once
+        loader = DataLoader(outer_ds, batch_size=args.batch_size,
+                            sampler=list(range(rank, len(outer_ds), world_size)), num_workers=0)
+        # bypass the DDP wrapper: shards may differ by one batch, and DDP's forward can issue
+        # collectives that would then deadlock
+        net = getattr(model, "module", model)
+        net.eval()
+        rows, total_preds, rank_preds = [], [], []
+        for xb, yb in loader:
+            xb = {k: v.to(device, non_blocking=True) for k, v in xb.items()}
+            total_pred, rank_pred = _prediction_tensors(net(xb))
+            rows.append(yb["row_index"].to(device).long())
+            total_preds.append(total_pred.squeeze(-1).float())
+            rank_preds.append(rank_pred.squeeze(-1).float())
+
+        def gather(t):
+            sizes = [torch.zeros(1, dtype=torch.long, device=device) for _ in range(world_size)]
+            dist.all_gather(sizes, torch.tensor([t.shape[0]], device=device))
+            padded = torch.zeros(int(max(n.item() for n in sizes)), device=device, dtype=t.dtype)
+            padded[:t.shape[0]] = t
+            parts = [torch.zeros_like(padded) for _ in range(world_size)]
+            dist.all_gather(parts, padded)
+            return torch.cat([parts[i][:int(sizes[i].item())] for i in range(world_size)]).cpu().numpy()
+
+        row_index = gather(torch.cat(rows))
+        total, rank_pred = gather(torch.cat(total_preds)), gather(torch.cat(rank_preds))
+        if not is_main(rank):
+            return None
+        if args.scale_targets and y_scalers and "total" in y_scalers:
+            total = y_scalers["total"].inverse_transform(total)
+            rank_pred = y_scalers["total"].inverse_transform(rank_pred)
+        gathered = pd.DataFrame({"row_index": row_index, "Pred": total, "RankPred": rank_pred})
+        meta = outer_ds.meta.loc[:, ["row_index", "id", "Env", "Hybrid", "parent1", "parent2"]]
+        return order_outer_predictions(gathered, meta, outer_ds.y_data["Yield_Mg_ha"].to_numpy(dtype=float))
 
     ### training loop ###
     for epoch_num in range(max_epochs):
@@ -1233,6 +1317,38 @@ def main():
                 f"val_total_env_mse={val_total_env_mse:.5f} | best_env_pcc={best_val_env_pcc:.5f} | "
                 f"elapsed={elapsed:.2f}m"
             )
+
+    if val_scheme == "backtest":
+        # score best_leo.pt and every fixed-epoch checkpoint on the fold's held-out rows, once each
+        dist.barrier()  # rank 0 has finished writing the checkpoints
+        fold_ckpt_dir = Path("checkpoints") / wandb_run_name  # run_ckpt_dir exists on rank 0 only
+        backtest_dir = fold_ckpt_dir / "backtest"
+        checkpoints = {"leo": "best_leo.pt"}
+        for epoch in sorted(checkpoint_epochs):
+            if (fold_ckpt_dir / f"epoch_{epoch:04d}.pt").exists():
+                checkpoints[f"epoch_{epoch:04d}"] = f"epoch_{epoch:04d}.pt"
+        scored = {}
+        for name, filename in checkpoints.items():
+            ckpt = torch.load(fold_ckpt_dir / filename, map_location=device, weights_only=False)
+            getattr(model, "module", model).load_state_dict(ckpt["model"])
+            predictions = score_outer()
+            if is_main(rank):
+                backtest_dir.mkdir(parents=True, exist_ok=True)
+                predictions.assign(
+                    fold_id=backtest_fold_id, seed=args.seed, selector=name, checkpoint_epoch=int(ckpt["epoch"])
+                ).to_csv(backtest_dir / f"outer_oof_predictions_{name}.csv", index=False)
+                metrics, _ = prediction_metrics(predictions)
+                scored[name] = {"checkpoint_epoch": int(ckpt["epoch"]), "env_pcc": metrics["env_pcc"],
+                                "n_rows": int(len(predictions))}
+                print(f"[BACKTEST] fold={backtest_fold_id} {name} (epoch {int(ckpt['epoch'])}): "
+                      f"held-out env_pcc={metrics['env_pcc']:.5f} over {len(predictions)} rows")
+        if is_main(rank):
+            with open(backtest_dir / "backtest_result.json", "w") as f:
+                json.dump({"run_name": wandb_run_name, "fold_id": backtest_fold_id, "seed": int(args.seed),
+                           "full_data": bool(full_data), "last_epoch": int(epoch_num),
+                           "fold": train_ds.backtest_info, "checkpoints": scored}, f, indent=2, sort_keys=True)
+            for name, result in scored.items():
+                run.summary[f"backtest/{name}/env_pcc"] = result["env_pcc"]
 
     dist.barrier()
     if is_main(rank):
