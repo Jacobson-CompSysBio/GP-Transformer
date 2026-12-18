@@ -260,8 +260,13 @@ def paired_difference(
     n_boot: int = 10_000,
     level: float = 0.95,
     seed: int = 0,
-) -> dict:
-    """model minus reference macro env-PCC on shared environments, with a paired interval."""
+    return_samples: bool = False,
+) -> dict | tuple[dict, np.ndarray]:
+    """model minus reference macro env-PCC on shared environments, with a paired interval.
+
+    return_samples also returns the bootstrap draws of the difference, so differences from
+    separate sets (folds) can be averaged draw by draw.
+    """
     tables_m, tables_r = model.tables(subset), reference.tables(subset)
     envs_m = set().union(*(set(t["Env"]) for t in tables_m))
     envs_r = set().union(*(set(t["Env"]) for t in tables_r))
@@ -275,7 +280,7 @@ def paired_difference(
     mean_m = seed_mean_by_env(pm, undefined)
     mean_r = seed_mean_by_env(pr, undefined)
     both = np.isfinite(mean_m) & np.isfinite(mean_r)
-    return {
+    result = {
         "model": model.name,
         "reference": reference.name,
         "n_envs": int(both.sum()),
@@ -285,6 +290,7 @@ def paired_difference(
         "envs_model_better": int((mean_m[both] > mean_r[both]).sum()),
         "share_boot_model_better": float(np.mean(diff_samples > 0)),
     }
+    return (result, diff_samples) if return_samples else result
 
 
 # ---------------------------------------------------------------------------
