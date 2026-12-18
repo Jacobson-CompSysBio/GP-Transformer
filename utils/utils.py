@@ -1,5 +1,6 @@
 import argparse
 import os
+import re
 import sys
 import torch
 import random
@@ -23,6 +24,17 @@ class LabelScaler:
         if isinstance(z, torch.Tensor):
             z = z.detach().cpu().numpy()
         return np.asarray(z) * (self.std + 1e-8) + self.mean
+
+CHECKPOINT_ALIASES = ("best_leo", "best_scale", "latest")
+
+
+def checkpoint_tag_arg(value: str) -> str:
+    """Accept a checkpoint alias or a fixed-epoch tag (epoch_NNNN, from CHECKPOINT_EPOCHS)."""
+    if value in CHECKPOINT_ALIASES or re.fullmatch(r"epoch_\d{4,}", value):
+        return value
+    raise argparse.ArgumentTypeError(
+        f"invalid checkpoint tag {value!r}: use one of {', '.join(CHECKPOINT_ALIASES)} or epoch_NNNN")
+
 
 def str2bool(v):
     if isinstance(v, bool):
@@ -113,8 +125,12 @@ def parse_args():
     p.add_argument("--min_samples_per_env", type=int, default=32,
                    help="Minimum samples per environment in each batch for env-stratified sampling")
     p.add_argument("--val_scheme", type=str, default=None,
-                   choices=["year", "leo", "proxy_same_tester"],
+                   choices=["year", "leo", "proxy_same_tester", "backtest"],
                    help="Validation scheme. If unset, --leo_val True maps to 'leo', otherwise 'year'.")
+    p.add_argument("--backtest_assignments_path", type=str, default=None,
+                   help="fold_id,row_index,role(,id) CSV for val_scheme=backtest (scripts/build_forward_folds.py).")
+    p.add_argument("--backtest_fold_id", type=str, default=None,
+                   help="Fold to train on from the assignments file.")
     p.add_argument("--leo_val", type=str2bool, default=False,
                    help="Use Leave-Environment-Out validation (hold out entire environments, not years)")
     p.add_argument("--leo_val_fraction", type=float, default=0.15,
@@ -155,9 +171,9 @@ def parse_args():
                    help="Debug only: skip optimizer step.")
     p.add_argument("--debug_no_autocast", type=str2bool, default=None,
                    help="Debug only: disable bf16 autocast for the training step.")
-    p.add_argument("--checkpoint_tag", type=str, default=None,
-                   choices=["best_leo", "best_scale", "latest"],
-                   help="Eval-only checkpoint alias to load from checkpoint_manifest.json or alias file.")
+    p.add_argument("--checkpoint_tag", type=checkpoint_tag_arg, default=None,
+                   help="Eval-only checkpoint to load: an alias (best_leo, best_scale, latest) from "
+                        "checkpoint_manifest.json, or a fixed-epoch checkpoint epoch_NNNN.")
     p.add_argument('--checkpoint_dir', type=str, required=False,
                    help='Directory from train.py for this run')
     args = p.parse_args()
@@ -200,6 +216,9 @@ def make_run_name(args) -> str:
     elif val_scheme == "proxy_same_tester":
         proxy_tester = str(getattr(args, "proxy_tester", "PHP02")).strip().lower()
         valtag = f"proxy{proxy_tester}+"
+    elif val_scheme == "backtest":
+        fold_id = _get_arg_env("backtest_fold_id", "BACKTEST_FOLD_ID", None, str)
+        valtag = f"bt-{fold_id}+" if fold_id else "bt+"
     else:
         valtag = ""
     cal = "affcal+" if getattr(args, "calibration_mode", "none") == "env_affine" else ""
@@ -233,7 +252,9 @@ def make_run_name(args) -> str:
     else:
         env_cat_mode = "drop"
     envcat = "env1h+" if env_cat_mode == "onehot" else ""
-    
+    # full-data runs train on the LEO environments too; never share a name with held-out runs
+    envcat += "fulldata+" if _get_arg_env("full_data", "FULL_DATA", False, str2bool) else ""
+
     if (not full_transformer) and (args.gxe_enc in ["tf", "mlp", "cnn"]):
         gxe = f"{args.gxe_enc}+"
     else:
