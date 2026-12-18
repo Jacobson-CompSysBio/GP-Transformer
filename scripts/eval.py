@@ -21,6 +21,7 @@ from models.config import *
 from models.model import *
 from utils.checkpoints import resolve_checkpoint_path
 from utils.loss import macro_env_pearson
+from utils.scoring import read_id_env
 from utils.utils import *
 
 RESULTS_DIR = Path("data/results")
@@ -334,8 +335,7 @@ def save_scoreboard(
     selection, to analyze final behavior by environment, novelty, and tester.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
-    train_x = pd.read_csv(Path(DATA_DIR) / "X_train.csv", usecols=["id"])
-    train_hybrids = set(train_x["id"].astype(str).apply(extract_hybrid_name))
+    train_hybrids = set(read_id_env(Path(DATA_DIR) / "X_train.csv")["Hybrid"])
 
     scored = df.copy()
     scored["Hybrid"] = scored["Hybrid"].astype(str)
