@@ -49,9 +49,39 @@ seeds 1-3, through `selection_free.slurm` (which now takes `LR` as an override).
 average over checkpoints 25-400 and the 3 seeds, by `scripts/average_checkpoints.py`. Compared
 against 6156679 with `scripts/score_predictions.py` (paired env x seed bootstrap).
 
-At 4 nodes `GBS=2048` gives a microbatch of 64, so each gradient sees 2 environments rather than
-the control's 8. That is a consequence of the batch size at a fixed node count, not a separate
-change, but it is a confound for *why* any difference appears.
+At 4 nodes `GBS=2048` gives a microbatch of 64, so each *rank's* loss averages 2 environments
+rather than the control's 8. See the amendment below: this is not the confound it first looked
+like.
+
+**Amendment, 2026-12-20, before the main job ran: environments per gradient and steps per epoch
+are one knob, not two.** Measured on the real training rows (238 environments, all with at least
+32 rows):
+
+| | microbatch | distinct envs per rank | steps/epoch | envs per optimizer step | rows/epoch |
+|---|---|---|---|---|---|
+| GBS 8192, 4 nodes | 256 | 8 (min 7) | 18 | ~256 | 0.974 |
+| GBS 2048, 4 nodes | 64 | 2 | 69 | ~64 | 0.974 |
+
+Three facts remove the confound. The sampler keeps only whole chunks (`n // min_samples_per_env`),
+so every environment in every microbatch has exactly 32 rows and each per-environment correlation
+is estimated on the same 32 points in both settings. DDP all-reduces gradients across the 32 ranks
+before the optimizer steps, and every rank contributes the same number of equal-sized chunks, so
+the update is an unweighted mean over `GBS/32` environment terms: 64 here against the control's
+256, not 2 against 8. And both settings consume the same 97.4% of rows per epoch.
+
+So the per-GPU microbatch is a memory and throughput setting that does not change the gradient,
+while `GBS` sets *both* the environments per update (`GBS/32`) and the updates per epoch
+(`rows/GBS`) — inversely, by definition. No node count can separate them, which means the
+"microbatch-matched" follow-up cell named below (GBS 4096 on 2 nodes) would not isolate anything:
+it would simply be a third batch size, giving ~128 environments per update and 35 steps per epoch.
+
+Revised pre-committed follow-up: if R1 helps, run `GBS=4096, LR=5e-5` as a third point on the same
+curve to see whether the effect is monotone in batch size, not as a control for microbatch. If R1
+shows nothing, CUT the line directly; there is no masked mechanism left to rescue it.
+
+One minor asymmetry, in the control's disfavour: at microbatch 256 the sampler sometimes places
+two chunks of the same environment on one rank (distinct envs 7 of 8 in at least one batch), which
+merges them into a single 64-row correlation. At microbatch 64 the count is exactly 2 every time.
 
 **Reads, fixed in advance.**
 - **R1 (primary).** Treatment minus control on 2024 **new** hybrids. Helps if the paired mean is
