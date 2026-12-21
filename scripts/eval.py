@@ -415,6 +415,7 @@ def load_model(device: torch.device,
     moe_shared_expert_hidden_dim = config.get("moe_shared_expert_hidden_dim", getattr(args, "moe_shared_expert_hidden_dim", None))
     moe_loss_weight = config.get("moe_loss_weight", getattr(args, "moe_loss_weight", 0.01))
     g_input_type = config.get("g_input_type", getattr(args, "g_input_type", "tokens"))
+    snp_tokenizer = config.get("snp_tokenizer", "shared")
     env_categorical_mode = config.get(
         "env_categorical_mode",
         ("onehot" if bool(config.get("env_cat_embeddings", False)) else getattr(args, "env_categorical_mode", "drop")),
@@ -440,6 +441,7 @@ def load_model(device: torch.device,
 
     config = Config(block_size=blk,
                     g_input_type=g_input_type,
+                    snp_tokenizer=snp_tokenizer,
                     n_g_layer=g_layer,
                     n_ld_layer=ld_layer,
                     n_mlp_layer=mlp_layer,
@@ -520,6 +522,22 @@ def load_model(device: torch.device,
 
     return model, y_scalers, env_scaler, marker_stats, g_input_type, env_categorical_mode, parent_vocab
 
+def _test_metric_payload(results) -> dict:
+    columns = {
+        "pearson": "global_pcc",
+        "mse": "global_mse",
+        "pred_slope": "pred_slope",
+        "pred_intercept": "pred_intercept",
+        "rank_pred_slope": "rank_pred_slope",
+        "rank_pred_intercept": "rank_pred_intercept",
+        "env_avg_pearson": "env_pcc",
+        "env_avg_mse": "env_mse",
+        "env_avg_pearson_weighted": "env_pcc_weighted",
+    }
+    return {f"test/{name}": float(results[column]) for name, column in columns.items()
+            if column in results and pd.notna(results[column])}
+
+
 def collect_checkpoint_scores(checkpoint_dir: str) -> pd.DataFrame:
     """Every scored checkpoint of one run, from the per-checkpoint metrics CSVs.
 
@@ -556,10 +574,15 @@ def publish_checkpoint_scores(run, checkpoint_dir: str) -> int:
         print(f"[WARNING] no scored checkpoints found for {checkpoint_dir}; nothing published")
         return 0
 
+    run.define_metric("test/epoch")
+    for name in _test_metric_payload(scores.iloc[-1]):
+        run.define_metric(name, step_metric="test/epoch")
     run.define_metric("test2024/epoch")
     run.define_metric("test2024/*", step_metric="test2024/epoch")
     for _, row in scores.iterrows():
         run.log({
+            "test/epoch": int(row["epoch"]),
+            **_test_metric_payload(row),
             "test2024/epoch": int(row["epoch"]),
             "test2024/env_pcc": float(row["env_pcc"]),
             "test2024/env_pcc_weighted": float(row["env_pcc_weighted"]),
@@ -568,6 +591,13 @@ def publish_checkpoint_scores(run, checkpoint_dir: str) -> int:
         })
 
     pcc = scores["env_pcc"].astype(float)
+    # Historical test/* summaries describe the evaluated checkpoint, never a best-on-2024 pick.
+    run.summary.update(_test_metric_payload(scores.iloc[-1]))
+    run.summary["test/checkpoint_tag"] = str(scores.iloc[-1]["checkpoint_tag"])
+    run.summary["test/n_checkpoints"] = int(len(scores))
+    run.summary["test/env_avg_pearson_mean"] = float(pcc.mean())
+    run.summary["test/env_avg_pearson_best_descriptive"] = float(pcc.max())
+    run.summary["test/env_avg_pearson_best_epoch_descriptive"] = int(scores.loc[pcc.idxmax(), "epoch"])
     run.summary["test2024/n_checkpoints"] = int(len(scores))
     run.summary["test2024/env_pcc_mean"] = float(pcc.mean())
     run.summary["test2024/env_pcc_last"] = float(pcc.iloc[-1])
@@ -673,15 +703,8 @@ def main():
         print(f"Env PCC: {pcc}")
 
     # log metrics
-    run.summary["test/pearson"] = float(results['global_pcc'])
-    run.summary["test/mse"] = float(results['global_mse'])
-    run.summary["test/pred_slope"] = float(results['pred_slope'])
-    run.summary["test/pred_intercept"] = float(results['pred_intercept'])
-    run.summary["test/rank_pred_slope"] = float(results['rank_pred_slope'])
-    run.summary["test/rank_pred_intercept"] = float(results['rank_pred_intercept'])
-    run.summary["test/env_avg_pearson"] = float(results['env_pcc'])
-    run.summary["test/env_avg_mse"] = float(results['env_mse'])
-    run.summary["test/env_avg_pearson_weighted"] = float(results['env_pcc_weighted'])
+    run.summary.update(_test_metric_payload(results))
+    run.summary["test/checkpoint_tag"] = checkpoint_tag or "latest"
     run.summary["test/model_type"] = model_type
     run.summary["test/model_base_type"] = model_base_type
 
@@ -699,17 +722,7 @@ def main():
         "test/tester_metrics_table": wandb.Table(dataframe=tester_metrics_df),
     })
 
-    run.log({
-        "test/pearson": float(results['global_pcc']),
-        "test/env_avg_pearson": float(results['env_pcc']),
-        "test/env_avg_pearson_weighted": float(results['env_pcc_weighted']),
-        "test/mse": float(results['global_mse']),
-        "test/env_avg_mse": float(results['env_mse']),
-        "test/pred_slope": float(results['pred_slope']),
-        "test/pred_intercept": float(results['pred_intercept']),
-        "test/rank_pred_slope": float(results['rank_pred_slope']),
-        "test/rank_pred_intercept": float(results['rank_pred_intercept']),
-    })
+    run.log(_test_metric_payload(results))
 
     # plot image
     run.log({"test/pred_vs_actual": wandb.Image(str(plot_path))})

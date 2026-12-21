@@ -14,7 +14,7 @@ logged here and reported as retrospective in the paper.
 
 ---
 
-## 2026-12-20 - Batch size and learning rate [PRE-REGISTERED]
+## 2026-12-20 - Batch size and learning rate [CUT]
 
 **Question.** The frozen recipe trains at `GBS=8192, LR=1e-4`. The only matched pair of runs on
 *clean* data that differs in batch and learning rate says the smaller batch is far better, and the
@@ -104,9 +104,38 @@ follows it:
     CELLS="1 2 3" GBS=2048 LR=2.5e-5 sbatch -p extended -t 12:00:00 selection_free.slurm
     python scripts/average_checkpoints.py --job <job> --seeds 1 2 3
 
+### Outcome, 2026-12-21
+
+Job **6208637** finished seeds 1-3 and all 16 checkpoint evaluations per seed. The matched
+control is **6156679, seeds 1-3**, rather than its five-seed headline. All 144 checkpoint
+prediction files across the control and the two treatments below have finite predictions and
+the same 9,486 (Env, Hybrid) keys as the canonical 2024 truth: 22 environments, with 8,314 rows
+of new hybrids.
+
+The registered checkpoint-and-seed average scores **0.400 all / 0.320 new / 0.613 known**,
+against the matched control's **0.401 / 0.315 / 0.624**. Treatment minus control:
+
+| subset | difference | 95% environment x seed bootstrap | bootstrap SD |
+|---|---:|---:|---:|
+| new (primary) | +0.0051 | [-0.0208, +0.0321] | 0.0133 |
+| known (guard) | -0.0111 | [-0.0269, +0.0049] | 0.0080 |
+| all | -0.0012 | [-0.0192, +0.0189] | 0.0091 |
+
+Across individual seeds, each averaged over its 16 checkpoints, new-hybrid PCC is
+**0.3107 +/- 0.0157 SD** versus control **0.3031 +/- 0.0189 SD**; all-row PCC is
+**0.3918 +/- 0.0091 SD** versus **0.3915 +/- 0.0134 SD**. These seed means are a different
+quantity from the ensemble's PCC above.
+
+**Disposition: CUT this batch/LR change under the amended pre-committed rule.** R1 does not
+meet +0.02 with an interval excluding zero. Retain GBS 8192 / LR 1e-4. This does not establish
+equivalence or prove the old February gap was seed variance. The small batch's late checkpoints
+improve relative to control (at epoch 400, seed-mean new PCC 0.310 vs 0.287), but the registered
+average does not show the proposed gain; choosing late checkpoints from this read would be a
+new development decision. No GBS 4096 follow-up was launched.
+
 ---
 
-## 2026-12-20 - Secondary traits as auxiliary supervision [PRE-REGISTERED]
+## 2026-12-20 - Secondary traits as auxiliary supervision [ITERATE]
 
 **Question.** The genotype encoder's only learning signal is yield, the noisiest trait G2F
 records, and the marker-to-yield map barely transfers to new germplasm. Does supervising the
@@ -169,3 +198,189 @@ rows reported with R1. Seeds 1-3 against control 6156679.
 
     CELLS="1 2 3" AUX_TRAITS_PATH=data/results/aux_traits/v1/aux_traits.csv.gz \
       sbatch -p extended -t 12:00:00 selection_free.slurm
+
+### Outcome, 2026-12-21
+
+Job **6208638** finished seeds 1-3 and all 16 checkpoint evaluations per seed. At
+`AUX_WEIGHT=0.3`, the registered average scores **0.391 all / 0.302 new / 0.615 known**,
+against matched control **0.401 / 0.315 / 0.624**. Treatment minus control:
+
+| subset | difference | 95% environment x seed bootstrap | bootstrap SD |
+|---|---:|---:|---:|
+| new (primary) | -0.0133 | [-0.0422, +0.0141] | 0.0140 |
+| known (guard) | -0.0084 | [-0.0299, +0.0098] | 0.0099 |
+| all | -0.0108 | [-0.0318, +0.0089] | 0.0098 |
+
+Across individual seeds, each averaged over checkpoints, new PCC is **0.2901 +/- 0.0180 SD**
+and all-row PCC is **0.3802 +/- 0.0108 SD**. All three seeds score below their same-numbered
+control seed on new hybrids. This is a negative direction, not established harm under the
+registered rule: the primary difference does not reach -0.02 and its interval includes zero.
+There is no demonstrated gain in yield ranking from the more predictable auxiliary traits.
+
+**Disposition: ITERATE once on weight, as pre-committed for no clear difference.** Keep the
+current recipe. The next planned read is weights 0.1 and 1.0, one seed each as exploratory
+range-finders; a winning single seed would still need three-seed confirmation. No follow-up
+training was launched by this analysis.
+
+### Scoring, uncertainty and calibration limits for both outcomes
+
+Outputs are in
+`data/results/checkpoint_selection_2024/next_model_20261221/` (the data directory is shared
+with the main checkout). `bs2048/` and `auxtrait/` contain the existing
+`scripts/average_checkpoints.py` output. Its paired intervals resample environments for the
+already fixed ensemble: new-hybrid differences are +0.005 [-0.002, +0.012] and
+-0.013 [-0.023, -0.004], respectively. They omit variation from which seeds were trained.
+
+The intervals reported above, in `ensemble_env_seed_scores.csv` and
+`ensemble_env_seed_paired.csv`, use 10,000 bootstrap draws (seed 0), resample environments
+jointly and seeds independently for each recipe, and recompute the prediction ensemble before
+its PCC. All 27 ordered resamples of three seeds are enumerated. Balanced-seed point estimates
+agree with the existing averaging script within 1e-12 on every subset. This keeps the estimand
+as ensemble performance. `seed_mean_scores.csv`, `seed_mean_paired.csv` and
+`per_seed_scores.csv` separately report mean seed performance using the shared scorer, with
+the same substantive outcome. Manifests record the code state, schedule and checks.
+
+The rank-normalized ensemble has no yield-scale MSE. As a descriptive check only, averaging
+raw checkpoint predictions instead gives all-row env-MSE **26.40 control / 27.29 batch /
+29.78 auxiliary**, versus **10.88** for the training grand-mean baseline; that average mixes
+checkpoints from before calibration starts with calibrated checkpoints. It is not an adopted
+calibration rule. At epoch 400 alone, mean env-MSE across seeds is **12.93 +/- 1.10 SD /
+12.54 +/- 0.39 SD / 14.11 +/- 1.27 SD**, respectively. No calibration improvement is established.
+The target above 0.458 with preserved calibration remains unmet.
+
+These are retrospective 2024 development results. They do not provide an untouched generalization
+test or establish a change in learned G x E interactions. Historical transfer of these two new
+treatments has not been measured.
+
+## 2026-12-21 - Literature-guided neural ensemble check [KEEP as an ensemble component]
+
+**Purpose and label use.** The user asked for literature-based next steps to hill-climb 2024
+PCC. This is an exploratory 2024 development read, performed after that request, not a
+pre-registered generalization experiment. No new training ran. The objective here is all-row
+macro env-PCC; new/known splits remain diagnostics. The earlier new-hybrid +/-0.02 decision
+rules above are not the selection rule for this new objective.
+
+**Finding.** Wide & Deep was parked as a standalone replacement. Its value as an ensemble
+component is different: an equal-weight average of the separately within-environment z-scored
+five-seed control (6156679) and five-seed Wide & Deep (6193075) gives:
+
+| recipe | all | new | known |
+|---|---:|---:|---:|
+| frozen control, 5 seeds | 0.40286 | 0.32175 | 0.62372 |
+| Wide & Deep, 5 seeds | 0.39427 | 0.31230 | 0.60288 |
+| 50/50 neural ensemble | **0.42098** | **0.34470** | **0.62369** |
+
+Paired improvement with 10,000 environment x seed bootstrap draws (seed 0), recomputing the
+ensembles: **all +0.01813 [0.00859, 0.03104], bootstrap SD 0.00573; new +0.02295
+[0.00775, 0.04167], SD 0.00871; known -0.00003 [-0.01436, 0.01253], SD 0.00684**.
+The ensemble improves 16/22 environments overall and 17/22 on new hybrids. Across the five
+same-numbered seed-pair blends, all-row PCC is **0.41629 +/- 0.00605 SD**, new
+**0.33894 +/- 0.00861 SD**, known **0.62114 +/- 0.00697 SD**.
+
+The grid of Wide & Deep weights {0, 0.1, 0.25, 0.5, 0.75, 1} gives all-row PCC
+{0.40286, 0.40974, 0.41730, 0.42098, 0.41273, 0.39427}. When each environment is omitted
+from choosing the weight in turn, every one of the 22 training subsets still chooses 0.5.
+This is a development stability check, not an untouched test. The bootstrap is conditional
+on the chosen blend and does not adjust for model/weight search.
+
+Mean within-environment prediction correlation with control is 0.792 for Wide & Deep,
+0.984 for the new batch treatment and 0.978 for auxiliary traits. The same weight grid for
+the batch model tops out at 0.40343 (weight 0.25); auxiliary traits and heterozygosity alone
+add nothing at the tested nonnegative weights. Low prediction correlation alone is not a
+selection rule; measured ensemble improvement is.
+
+**Disposition: KEEP Wide & Deep for neural ensembling.** Its standalone PARK result remains
+valid. Use 0.42098 as the provisional ranking reference for new candidates, and keep scoring
+each candidate both alone and as an addition to the incumbent ensemble. Calibration of the
+rank-normalized blend remains unresolved. No architecture or follow-up training was changed.
+
+Outputs, predictions and a bootstrap manifest are in
+`data/results/checkpoint_selection_2024/next_model_20261221/wide_blend/`.
+Both recipe ensembles were reconstructed from all five per-seed prediction files and matched
+the saved ensembles within 1e-10. The moment-based bootstrap's balanced-seed PCC agrees with
+the shared scorer within 1e-12 on all subsets. A bootstrap draw reuses the sampled control
+seeds inside its corresponding blend, preserving their dependence.
+
+**Proposed next tests, in priority order; not submitted.**
+
+1. Build on the confirmed two-recipe ensemble, using a small global weight grid and testing
+   additional neural candidates for their incremental all-row PCC. Avoid environment-specific
+   fitted weights with only 22 environments.
+2. A feature-specific SNP tokenizer in the existing transformer: learned locus-specific
+   dosage weights/biases, preserving the rest of the recipe. The current tokenizer shares the
+   genotype-state embedding and uses sinusoidal position encodings. This differs from the
+   failed shared additive/dominance projection and parent-token experiment.
+3. A TabM neural candidate on the same historical rows and raw marker/environment inputs,
+   with its own small learning-rate search. Assess both standalone performance and addition
+   to the two-recipe ensemble. Raw SNPs first; SNP PCA is not the default.
+4. Complete the already planned auxiliary weights 0.1 and 1.0 as exploratory probes, rather
+   than making multitask training the main campaign. Any apparent winner needs >=3 seeds.
+5. Treat explicit global heterozygosity and compact physiological weather features as
+   controlled representation ablations. A plain post-hoc heterozygosity blend did not help,
+   and prior parent/dominance tokens, FiLM rank adapters and expert rank adapters already
+   failed under older protocols. Do not call an unchanged rerun of those ideas a new design.
+
+All advances should be compared with the incumbent using matched scoring rows, >=3 seeds,
+paired environment-bootstrap uncertainty and reported seed SD. Keep historical transfer as
+a diagnostic and record every 2024-driven choice as retrospective development.
+
+**Literature read for this recommendation.** These papers motivate tests; they do not imply
+that an architecture will attain 0.458 on this dataset.
+
+- Caruana et al. (ICML 2004), [Ensemble Selection from Libraries of Models](https://www.cs.cornell.edu/~alexn/papers/shotgun.icml04.revised.rev2.pdf): select additions by the ensemble's target metric.
+- Gorishniy et al. (ICLR 2025), [TabM](https://proceedings.iclr.cc/paper_files/paper/2025/hash/c1ba41c694834aeef91ae161711d4939-Abstract-Conference.html): parameter-efficient MLP ensembles are strong tabular baselines; not a maize-specific result.
+- Gorishniy et al. (NeurIPS 2021), [Revisiting Deep Learning Models for Tabular Data](https://proceedings.neurips.cc/paper/2021/hash/9d86d83f925f2149e9edb0ac3b49229c-Abstract.html): feature-specific tokenization and a strong residual MLP baseline.
+- Roth et al. (Genetics 2022), [Inbreeding and nonadditive effects in maize hybrids](https://pubmed.ncbi.nlm.nih.gov/35150258/): explicit inbreeding/directional-dominance modeling improved prediction in two admixed maize populations; it is distinct from merely supplying dominance codes.
+- Kusmec, Negus and Yu (G3 2026), [Critical evaluation of feed-forward neural networks for genomic prediction](https://pubmed.ncbi.nlm.nih.gov/41442545/): maize-specific evidence against assuming generic network complexity or SNP PCA improves genomic prediction.
+- Fernandes et al. (TAG 2024), [Combining genetic and environmental data for maize grain yield prediction](https://link.springer.com/article/10.1007/s00122-024-04687-w): engineered environmental inputs can help G2F prediction; their tested model is LightGBM, so using the representation in a neural model is a proposed transfer of the idea.
+
+## 2026-12-21 - Feature-specific SNP tokenizer [PRE-REGISTERED]
+
+The user selected this experiment after the literature review. Branch `snp-tokenizer` adds
+`SNP_TOKENIZER=feature_affine` to the existing FullTransformer. Each locus j gets its own
+learned vectors w_j and b_j: token_j = (dosage_j - 1) * w_j + b_j. Dataset tokens already
+encode dosage 0/1/2, so this adds no fitted preprocessing. We initialize w_j ~ N(0, 0.02)
+and b_j = 0. The shared genotype-state embedding remains the default for old recipes and
+old checkpoints. The feature count must agree with the checkpoint's ordered marker block.
+
+This is one architecture change. Environmental tokens, sinusoidal positional encoding,
+markers, training rows, GBS 8192, LR 1e-4, loss, calibration and all other frozen-recipe
+settings are unchanged. There is no auxiliary-trait target or wide path in this treatment.
+The option is saved in the checkpoint config and W&B config and tagged `snpaff` in run names.
+
+**Design.** A one-node, five-epoch GPU smoke through the existing `debug.slurm`, then seeds
+1-3 on four extended nodes through `selection_free.slurm`, 401 epochs, with all sixteen
+checkpoints at epochs 25-400 evaluated. The registered prediction is the same equal-weight
+checkpoint-and-seed average as before. Use control 6156679 seeds 1-3 for the matched
+standalone comparison. Also report the candidate's contribution to the five-seed control /
+five-seed Wide & Deep ensemble (0.42098), testing candidate weights {0, 0.1, 0.25, 0.5}.
+
+**Primary read.** All-row 2024 macro env-PCC. KEEP as an ensemble component if the ensemble
+increment is at least +0.003 with a positive paired 95% environment x seed bootstrap interval.
+If no positive candidate weight improves the ensemble and the standalone model loses to its
+matched control, CUT this representation. Otherwise ITERATE once on a clearly specified
+single setting before another multi-seed claim. New/known and tester-level scores diagnose
+the gain; there is no inherited +0.02 new-hybrid gate. Intervals for weights selected on 2024
+remain conditional development uncertainty, not an untouched generalization assessment.
+Raw-yield calibration is assessed separately from the normalized ranking ensemble.
+
+**Verification before submission.** Model tests cover locus-specific dosage embeddings,
+end-to-end gradients, incompatible inputs, and evaluation of both new and legacy checkpoints.
+Logging tests verify the canonical historical scalar fields and that the main summary uses
+the final checkpoint rather than the best 2024 checkpoint. The ROCm-enabled test suite had
+43 passes and two failures before these changes, and 48 passes with the same two failures
+afterward. Pre-existing failures: `test_decomposition_loader_never_cartesian_expands_replicates`
+and `test_proxy_same_tester_can_be_disjoint_from_leo_envs`. Neither code path is used by this
+full-data FullTransformer run. Logs: `logs/snp_tokenizer_tests_before.log` and
+`logs/snp_tokenizer_tests_after.log`. A final focused check passed all six tokenizer,
+logging and CLI tests. With the default shared tokenizer, every parameter and the predictions
+are bit-identical to the pre-change model under the same seed.
+
+**W&B compatibility.** Checkpoint publication now logs the same `test/env_avg_pearson`,
+`test/env_avg_pearson_weighted`, `test/env_avg_mse`, `test/pearson`, `test/mse`, and slope /
+intercept fields as historical single-checkpoint evaluation, against `test/epoch`. Existing
+`test2024/*` fields remain aliases. The main summary is the final scored checkpoint;
+checkpoint means and descriptive maxima have separate explicit names. The six completed
+main runs from jobs 6208637 and 6208638 were backfilled from their 96 saved checkpoint
+metric CSVs; no re-evaluation or training is needed. The backfill plan and receipt are under
+`data/results/checkpoint_selection_2024/next_model_20261221/wandb_field_backfill_*.json`.

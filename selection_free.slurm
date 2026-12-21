@@ -50,6 +50,7 @@ export G_ENCODER_TYPE=moe MOE_NUM_EXPERTS=8 MOE_TOP_K=2 MOE_SHARED_EXPERT=True
 export MOE_EXPERT_HIDDEN_DIM=256 MOE_SHARED_EXPERT_HIDDEN_DIM=256 MOE_LOSS_WEIGHT=0.01
 export G_LAYERS=1 LD_LAYERS=1 MLP_LAYERS=1 GXE_LAYERS=1 HEADS=4 EMB_SIZE=256 DROPOUT=0.15
 export G_INPUT_TYPE=tokens ENV_CATEGORICAL_MODE=drop SCALE_TARGETS=False
+export SNP_TOKENIZER="${SNP_TOKENIZER:-shared}"
 export GBS="${GBS:-8192}" LR="${LR:-1e-4}" WEIGHT_DECAY=1e-5 EARLY_STOP=200
 export LOSS=envpcc LOSS_WEIGHTS=1.0 ENV_STRATIFIED=True MIN_SAMPLES_PER_ENV=32
 export CONTRASTIVE_MODE=e CONTRASTIVE_WEIGHT=0.1 CONTRASTIVE_TEMPERATURE=0.1 CONTRASTIVE_SIM_TYPE=grm
@@ -93,7 +94,7 @@ common_args() {  # the model arguments train.py and eval.py share
         --gxe_enc $GXE_ENC --wg $WG --full_transformer $FULL_TRANSFORMER --num_epochs $NUM_EPOCHS \
         --lr $LR --weight_decay $WEIGHT_DECAY --dropout $DROPOUT --early_stop $EARLY_STOP \
         --g_layers $G_LAYERS --ld_layers $LD_LAYERS --mlp_layers $MLP_LAYERS --gxe_layers $GXE_LAYERS \
-        --heads $HEADS --emb_size $EMB_SIZE --g_input_type $G_INPUT_TYPE \
+        --heads $HEADS --emb_size $EMB_SIZE --g_input_type $G_INPUT_TYPE --snp_tokenizer $SNP_TOKENIZER \
         --env_categorical_mode $ENV_CATEGORICAL_MODE --loss $LOSS --loss_weights $LOSS_WEIGHTS \
         --scale_targets $SCALE_TARGETS --calibration_mode $CALIBRATION_MODE
 }

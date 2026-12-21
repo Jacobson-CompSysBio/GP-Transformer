@@ -214,6 +214,7 @@ def _build_model_from_checkpoint_payload(
     config = Config(
         block_size=int(cfg["block_size"]),
         g_input_type=str(g_input_type).lower(),
+        snp_tokenizer=cfg.get("snp_tokenizer", "shared"),
         n_head=int(cfg.get("n_head", args.heads)),
         n_g_layer=int(cfg.get("g_layers", args.g_layers)),
         n_ld_layer=int(cfg.get("ld_layers", args.ld_layers)),
@@ -485,6 +486,9 @@ def main():
     set_seed(args.seed + rank)
 
     g_input_type = str(_get_arg_or_env("g_input_type", "G_INPUT_TYPE", "tokens", str)).lower()
+    snp_tokenizer = str(_get_arg_or_env("snp_tokenizer", "SNP_TOKENIZER", "shared", str)).lower()
+    if snp_tokenizer != "shared" and not args.full_transformer:
+        raise ValueError("SNP_TOKENIZER is only supported for FullTransformer")
     env_categorical_mode = normalize_env_categorical_mode(
         _get_arg_or_env("env_categorical_mode", "ENV_CATEGORICAL_MODE", "drop", str)
     )
@@ -679,6 +683,7 @@ def main():
             "moe_shared_expert_hidden_dim": moe_shared_expert_hidden_dim,
             "moe_loss_weight": moe_loss_weight,
             "g_input_type": g_input_type,
+            "snp_tokenizer": snp_tokenizer,
             "env_categorical_mode": env_categorical_mode,
             "contrastive_mode": contrastive_mode,
             "env_stratified": env_stratified,
@@ -785,6 +790,7 @@ def main():
         config = Config(
             block_size=train_ds.block_size,
             g_input_type=g_input_type,
+            snp_tokenizer=snp_tokenizer,
             n_head=args.heads,
             n_g_layer=args.g_layers,
             n_ld_layer=args.ld_layers,
@@ -1180,6 +1186,7 @@ def main():
                             "moe_shared_expert_hidden_dim": moe_shared_expert_hidden_dim,
                             "moe_loss_weight": moe_loss_weight,
                             "g_input_type": g_input_type,
+                            "snp_tokenizer": snp_tokenizer,
                             "loss": args.loss,
                             "loss_weights": args.loss_weights,
                             "residual": args.residual,

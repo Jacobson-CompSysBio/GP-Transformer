@@ -3,6 +3,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import numpy as np
@@ -105,6 +106,7 @@ class CliDefaultTests(unittest.TestCase):
         self.assertTrue(args.proxy_disjoint_from_leo)
         self.assertEqual(args.envccc_weight, 0.10)
         self.assertEqual(args.huber_weight, 0.02)
+        self.assertIsNone(args.snp_tokenizer)
 
 
 @unittest.skipIf(not HAS_DATASET_RUNTIME, "torch/transformers are required for dataset tests")
@@ -328,6 +330,132 @@ class EnvAffineCalibrationTests(unittest.TestCase):
         rank_diff = out["rank"][0] - out["rank"][1]
         total_diff = out["total"][0] - out["total"][1]
         self.assertGreaterEqual(float((rank_diff * total_diff).item()), -1e-7)
+
+
+@unittest.skipIf(not HAS_TORCH, "torch is required for model tests")
+class SnpTokenizerTests(unittest.TestCase):
+    def _config(self, **kwargs):
+        from models.config import Config
+
+        return Config(block_size=3, n_env_fts=2, n_embd=8, n_gxe_layer=1,
+                      n_head=2, dropout=0.0, **kwargs)
+
+    def _inputs(self):
+        import torch
+
+        return {"g_data": torch.tensor([[0, 1, 2], [2, 0, 1]]),
+                "e_data": torch.ones(2, 2)}
+
+    def test_feature_affine_uses_each_locus_dosage_weight_and_bias(self):
+        import torch
+        from models.model import FullTransformer
+
+        model = FullTransformer(self._config(snp_tokenizer="feature_affine"))
+        with torch.no_grad():
+            model.g_feature_weight.copy_(torch.arange(24).reshape(3, 8))
+            model.g_feature_bias.fill_(0.25)
+        inputs = self._inputs()
+        tokens, env_start, g_start, _ = model._build_tokens(inputs)
+        expected = ((inputs["g_data"].float() - 1).unsqueeze(-1) * model.g_feature_weight
+                    + model.g_feature_bias + model.wpe.pe[:, g_start:env_start])
+        self.assertTrue(torch.allclose(tokens[:, g_start:env_start], expected))
+        self.assertIsNone(model.g_embed)
+
+    def test_feature_affine_receives_gradients_through_the_yield_model(self):
+        import torch
+        from models.model import FullTransformer
+
+        torch.manual_seed(0)
+        model = FullTransformer(self._config(snp_tokenizer="feature_affine"))
+        loss = model(self._inputs()).square().sum()
+        loss.backward()
+        for parameter in (model.g_feature_weight, model.g_feature_bias):
+            self.assertTrue(torch.isfinite(parameter.grad).all())
+            self.assertGreater(float(parameter.grad.abs().sum()), 0)
+
+    def test_feature_affine_rejects_incompatible_inputs(self):
+        from models.model import FullTransformer
+
+        for kwargs in ({"g_input_type": "grm"}, {"use_dual_channel": True}):
+            with self.subTest(**kwargs), self.assertRaises(ValueError):
+                FullTransformer(self._config(snp_tokenizer="feature_affine", **kwargs))
+        model = FullTransformer(self._config(snp_tokenizer="feature_affine"))
+        inputs = self._inputs()
+        inputs["g_data"] = inputs["g_data"][:, :2]
+        with self.assertRaisesRegex(ValueError, "Expected 3 SNPs"):
+            model(inputs)
+
+    def test_eval_restores_tokenizer_from_checkpoint_and_defaults_old_checkpoints_to_shared(self):
+        import torch
+        from models.model import FullTransformer
+        from scripts.eval import load_model
+        from utils.utils import parse_args
+
+        with patch.object(sys, "argv", ["eval", "--snp_tokenizer", "feature_affine"]):
+            args = parse_args()
+        for tokenizer in ("shared", "feature_affine"):
+            with self.subTest(tokenizer=tokenizer), tempfile.TemporaryDirectory() as tmp:
+                model = FullTransformer(self._config(snp_tokenizer=tokenizer)).eval()
+                config = {"block_size": 3, "n_env_fts": 2, "n_embd": 8, "n_head": 2,
+                          "gxe_layers": 1, "full_transformer": True, "full_tf_mlp_type": "dense"}
+                if tokenizer != "shared":
+                    config["snp_tokenizer"] = tokenizer
+                else:
+                    self.assertFalse(any("g_feature" in key for key in model.state_dict()))
+                torch.save({"model": model.state_dict(), "config": config}, Path(tmp) / "latest.pt")
+                args.checkpoint_dir = tmp
+                loaded, *_ = load_model(torch.device("cpu"), args)
+                self.assertEqual(loaded.snp_tokenizer, tokenizer)
+                with torch.no_grad():
+                    self.assertTrue(torch.allclose(model(self._inputs()), loaded(self._inputs())))
+
+
+@unittest.skipIf(not HAS_LOSS_RUNTIME, "torch/torchsort are required to import eval")
+class WandbCheckpointScoreTests(unittest.TestCase):
+    def test_publisher_uses_historical_fields_and_summarizes_the_last_checkpoint(self):
+        from scripts import eval as evaluation
+
+        class Run:
+            def __init__(self):
+                self.summary = {}
+                self.history = []
+                self.definitions = {}
+
+            def define_metric(self, name, **kwargs):
+                self.definitions[name] = kwargs
+
+            def log(self, payload):
+                self.history.append(payload)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkpoint_dir = root / "checkpoints"
+            checkpoint_dir.mkdir()
+            for epoch, pcc in ((50, 0.2), (25, 0.8)):
+                pd.DataFrame([{
+                    "checkpoint_dir": str(checkpoint_dir), "checkpoint_tag": f"epoch_{epoch:04d}",
+                    "global_pcc": 0.1, "global_mse": 4.0, "env_pcc": pcc,
+                    "env_pcc_weighted": pcc + 0.01, "env_mse": 5.0,
+                    "pred_slope": 0.5, "pred_intercept": 1.0,
+                    "rank_pred_slope": 0.4, "rank_pred_intercept": 0.9,
+                }]).to_csv(root / f"run_epoch_{epoch:04d}_test_metrics.csv", index=False)
+            run = Run()
+            with patch.object(evaluation, "RESULTS_DIR", root):
+                self.assertEqual(evaluation.publish_checkpoint_scores(run, str(checkpoint_dir)), 2)
+
+        self.assertEqual([r["test/epoch"] for r in run.history], [25, 50])
+        self.assertEqual([r["test/env_avg_pearson"] for r in run.history], [0.8, 0.2])
+        self.assertEqual(run.summary["test/env_avg_pearson"], 0.2)
+        self.assertEqual(run.summary["test/env_avg_pearson_mean"], 0.5)
+        self.assertEqual(run.summary["test/checkpoint_tag"], "epoch_0050")
+        self.assertEqual(run.summary["test/env_avg_pearson_best_epoch_descriptive"], 25)
+        self.assertEqual(run.summary["test/pearson"], 0.1)
+        self.assertEqual(run.summary["test/mse"], 4.0)
+        self.assertEqual(run.summary["test/env_avg_mse"], 5.0)
+        self.assertEqual(run.summary["test/pred_slope"], 0.5)
+        self.assertEqual(run.summary["test/rank_pred_intercept"], 0.9)
+        self.assertEqual(run.definitions["test/env_avg_pearson"]["step_metric"], "test/epoch")
+        self.assertEqual(run.history[-1]["test2024/env_pcc"], run.summary["test/env_avg_pearson"])
 
 
 @unittest.skipIf(not HAS_LOSS_RUNTIME, "torch/torchsort are required for loss tests")
