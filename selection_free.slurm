@@ -139,6 +139,14 @@ run_cell() {  # $1 = seed, $2 = fold (empty: train on 2014-2023, score 2024)
         WANDB_MODE=disabled python -u scripts/eval.py $(common_args) \
             --checkpoint_dir "$checkpoint_dir" --checkpoint_tag "$(basename "$f" .pt)" || failed=1
     done
+    # Scoring runs with wandb off so a run is not re-opened once per checkpoint; the scores go up
+    # in one resume at the end, as a curve over epochs on this run.
+    if [[ -s "$WANDB_RUN_ID_FILE" ]]; then
+        WANDB_RUN_ID=$(cat "$WANDB_RUN_ID_FILE") python -u scripts/eval.py $(common_args) \
+            --checkpoint_dir "$checkpoint_dir" --publish_checkpoint_scores True || failed=1
+    else
+        echo "[WARNING] no wandb run id for seed $seed; 2024 scores stay in data/results only"
+    fi
     return $failed
 }
 

@@ -520,6 +520,64 @@ def load_model(device: torch.device,
 
     return model, y_scalers, env_scaler, marker_stats, g_input_type, env_categorical_mode, parent_vocab
 
+def collect_checkpoint_scores(checkpoint_dir: str) -> pd.DataFrame:
+    """Every scored checkpoint of one run, from the per-checkpoint metrics CSVs.
+
+    Each CSV records the checkpoint_dir it came from, so a run's checkpoints are found by that
+    field rather than by rebuilding the run name.
+    """
+    wanted = str(Path(checkpoint_dir).resolve())
+    rows = []
+    for path in sorted(RESULTS_DIR.glob("*_test_metrics.csv")):
+        try:
+            frame = pd.read_csv(path)
+        except Exception:
+            continue
+        if frame.empty or "checkpoint_dir" not in frame.columns:
+            continue
+        rows.append(frame[frame["checkpoint_dir"].astype(str) == wanted])
+    if not rows:
+        return pd.DataFrame()
+    scores = pd.concat(rows, ignore_index=True)
+    tag = scores["checkpoint_tag"].astype(str)
+    scores["epoch"] = pd.to_numeric(tag.str.extract(r"epoch_0*(\d+)$")[0], errors="coerce")
+    return scores.dropna(subset=["epoch"]).sort_values("epoch").reset_index(drop=True)
+
+
+def publish_checkpoint_scores(run, checkpoint_dir: str) -> int:
+    """Log a run's 2024 scores against checkpoint epoch, as one curve on the training run.
+
+    The scoring itself already happened one checkpoint at a time; this adds the W&B record in a
+    single resume rather than re-opening the run sixteen times. The summary's best epoch is
+    descriptive: the protocol averages checkpoints and selects none.
+    """
+    scores = collect_checkpoint_scores(checkpoint_dir)
+    if scores.empty:
+        print(f"[WARNING] no scored checkpoints found for {checkpoint_dir}; nothing published")
+        return 0
+
+    run.define_metric("test2024/epoch")
+    run.define_metric("test2024/*", step_metric="test2024/epoch")
+    for _, row in scores.iterrows():
+        run.log({
+            "test2024/epoch": int(row["epoch"]),
+            "test2024/env_pcc": float(row["env_pcc"]),
+            "test2024/env_pcc_weighted": float(row["env_pcc_weighted"]),
+            "test2024/env_mse": float(row["env_mse"]),
+            "test2024/global_pcc": float(row["global_pcc"]),
+        })
+
+    pcc = scores["env_pcc"].astype(float)
+    run.summary["test2024/n_checkpoints"] = int(len(scores))
+    run.summary["test2024/env_pcc_mean"] = float(pcc.mean())
+    run.summary["test2024/env_pcc_last"] = float(pcc.iloc[-1])
+    run.summary["test2024/env_pcc_best_descriptive"] = float(pcc.max())
+    run.summary["test2024/env_pcc_best_epoch_descriptive"] = int(scores.loc[pcc.idxmax(), "epoch"])
+    print(f"[WANDB] published {len(scores)} checkpoint scores for {Path(checkpoint_dir).name} "
+          f"(mean env_pcc {pcc.mean():.5f}, last {pcc.iloc[-1]:.5f})")
+    return int(len(scores))
+
+
 def main():
     args = parse_args()
 
@@ -549,6 +607,13 @@ def main():
         print("[WARNING] No WandB run ID found. Starting a new run.")
         run_kwargs.update(dict(name=f"eval_{model_type}"))
     run = wandb.init(**run_kwargs)
+
+    if getattr(args, "publish_checkpoint_scores", False):
+        if not args.checkpoint_dir:
+            raise ValueError("--publish_checkpoint_scores needs --checkpoint_dir")
+        publish_checkpoint_scores(run, args.checkpoint_dir)
+        run.finish()
+        return
 
     # load model
     device = torch.device(f"cuda:{0}" if torch.cuda.is_available() else "cpu")

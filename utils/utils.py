@@ -176,6 +176,9 @@ def parse_args():
                         "checkpoint_manifest.json, or a fixed-epoch checkpoint epoch_NNNN.")
     p.add_argument('--checkpoint_dir', type=str, required=False,
                    help='Directory from train.py for this run')
+    p.add_argument("--publish_checkpoint_scores", type=str2bool, default=False,
+                   help="Eval-only: score nothing, and log this run's already-scored checkpoints "
+                        "to its W&B run as a curve over epochs.")
     args = p.parse_args()
     # Backward compatibility for older scripts/configs that used env_cat_embeddings.
     if getattr(args, "env_cat_embeddings", None) is not None and "--env_categorical_mode" not in sys.argv:
