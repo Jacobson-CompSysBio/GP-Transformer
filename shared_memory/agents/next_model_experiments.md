@@ -622,6 +622,8 @@ with 32 ranks, microbatch 256, zero modified source files and W&B run
 Its run/checkpoint ID files use suffix `6212956_s3`; seeds 1-2 retain suffixes
 `6210745_s1` and `6210745_s2`. Combine these explicit run IDs for the final
 three-seed analysis; do not mistake job 6210745 alone for a complete experiment.
+The explicit run map is saved as `snpaff_partial/seed_job_map.json` under the
+existing `next_model_20261221` results directory.
 
 **Correction implementation.** `SNP_TOKENIZER=shared_feature_affine` (CLI
 `--snp_tokenizer shared_feature_affine`) computes, at ordered locus j,
@@ -649,7 +651,24 @@ and both calibration modes, learned locus corrections added to the genotype-stat
 lookup, end-to-end gradients to both paths, invalid inputs, CLI/run naming, and
 checkpoint restoration with nonzero learned correction weights and biases.
 
-The implementation is ready for a short GPU training/evaluation smoke. This is
-not a performance disposition or authorization to interpret a smoke score as a
-three-seed result. The user requested implementation alongside the existing seed-3
-run; a full multi-seed correction campaign has not been submitted.
+Both existing tokenizer modes (`shared` and `feature_affine`) were also compared
+directly with pinned source 81fb16c: every parameter and prediction is bit-identical.
+See `logs/locus_correction_compatibility.log`.
+
+**GPU smoke 6213006 COMPLETED, exit 0, in 6m19s**, from implementation commit
+**5c3b381** on branch `snp-locus-correction`. It used the existing `debug.slurm`,
+one node / eight ranks, GBS 2048, LR 1e-4, full-data training, five epochs and
+fixed checkpoints 2 and 4, with evaluation explicitly reloading checkpoint 4.
+All training losses and checkpoint tensors were finite; loss fell from
+**0.83718 to 0.75131**. Both correction tensors learned nonzero values (weight
+norm 7.05864, bias norm 7.34602), while the original three-state embedding remained
+present and trainable. The checkpoint manifest's alias targets exist, both fixed
+checkpoints exist, saved config restores `shared_feature_affine` / `env_affine`,
+and the checkpoint reload evaluated all 9,486 test rows successfully. W&B run
+[sy8nn76x](https://wandb.ai/jail-ai/gxe-transformer/runs/sy8nn76x).
+
+Logs: `logs/locus-correction-smoke-6213006.out` and `.err`; validation receipt:
+`logs/locus_correction_smoke_validation.json`. This confirms functional training
+and interoperability, not a multi-seed ranking gain. The user requested
+implementation alongside the existing seed-3 run; a full multi-seed correction
+campaign has not been submitted.
