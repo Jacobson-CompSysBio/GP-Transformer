@@ -28,6 +28,10 @@
 # Any recipe variable below can be overridden the same way with --export. A failed run is
 # reported and the next one still runs; the job exits nonzero if any failed.
 #
+# GBS and the node count together set the per-GPU microbatch, and envpcc averages correlations
+# over the environments of that microbatch only (MIN_SAMPLES_PER_ENV rows each), so GBS/NGPUS/32
+# is how many environments each gradient sees: 8 at the default GBS=8192 on 4 nodes.
+#
 # Time: about 75 min of training per run on 4 nodes, plus ~1 min per checkpoint scored on 2024.
 
 set -o pipefail
@@ -46,7 +50,7 @@ export G_ENCODER_TYPE=moe MOE_NUM_EXPERTS=8 MOE_TOP_K=2 MOE_SHARED_EXPERT=True
 export MOE_EXPERT_HIDDEN_DIM=256 MOE_SHARED_EXPERT_HIDDEN_DIM=256 MOE_LOSS_WEIGHT=0.01
 export G_LAYERS=1 LD_LAYERS=1 MLP_LAYERS=1 GXE_LAYERS=1 HEADS=4 EMB_SIZE=256 DROPOUT=0.15
 export G_INPUT_TYPE=tokens ENV_CATEGORICAL_MODE=drop SCALE_TARGETS=False
-export GBS="${GBS:-8192}" LR=1e-4 WEIGHT_DECAY=1e-5 EARLY_STOP=200
+export GBS="${GBS:-8192}" LR="${LR:-1e-4}" WEIGHT_DECAY=1e-5 EARLY_STOP=200
 export LOSS=envpcc LOSS_WEIGHTS=1.0 ENV_STRATIFIED=True MIN_SAMPLES_PER_ENV=32
 export CONTRASTIVE_MODE=e CONTRASTIVE_WEIGHT=0.1 CONTRASTIVE_TEMPERATURE=0.1 CONTRASTIVE_SIM_TYPE=grm
 export CONTRASTIVE_LOSS_TYPE=mse ENV_CONTRASTIVE_WEIGHT=0.1 ENV_CONTRASTIVE_TEMPERATURE=0.5
