@@ -398,3 +398,10 @@ Main log: `logs/snp-affine-main-6210745.out`. After completion:
 The W&B backfill was verified remotely: all six runs remain finished, each has all sixteen
 checkpoint epochs under the historical fields, and each final scalar summary agrees with its
 saved epoch-400 metrics.
+
+Smoke 6210705 **COMPLETED, exit 0**, in 6m13s: five finite training epochs, training loss
+0.88924 -> 0.83507, both fixed checkpoints written, valid checkpoint manifest, checkpoint 4
+reloaded and evaluated successfully with canonical `test/*` W&B fields. This is a functional
+smoke result, not a multi-seed performance claim. Main 6210745 started at 11:27 EST on four
+nodes (32 GPUs), from commit **81fb16c**, with zero modified tracked files; its startup log
+confirms GBS 8192, microbatch 256, seeds 1-3 and 401 epochs.
