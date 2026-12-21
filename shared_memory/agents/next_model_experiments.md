@@ -68,4 +68,74 @@ change, but it is a confound for *why* any difference appears.
   2-environment gradient could mask a real step-count effect. If it too shows nothing, CUT the
   batch and learning rate line and record that the Feb gap was seed variance.
 
-**Runs.** Smoke (1 node, GBS 2048, 5 epochs) then the main job, recorded below when submitted.
+**Runs.** Smoke 6208553 (1 node, GBS 2048, LR 2.5e-5, 5 epochs), submitted 2026-12-20. Main job
+follows it:
+
+    CELLS="1 2 3" GBS=2048 LR=2.5e-5 sbatch -p extended -t 12:00:00 selection_free.slurm
+    python scripts/average_checkpoints.py --job <job> --seeds 1 2 3
+
+---
+
+## 2026-12-20 - Secondary traits as auxiliary supervision [PRE-REGISTERED]
+
+**Question.** The genotype encoder's only learning signal is yield, the noisiest trait G2F
+records, and the marker-to-yield map barely transfers to new germplasm. Does supervising the
+shared representation with the traits recorded beside yield improve yield ranking?
+
+**History-only evidence** (`data/results/history_probes/v1`, year-ahead folds 2018/2020/2022, new
+hybrids, within environment). A marker ridge fit on the years before the fold predicts:
+
+| trait | 2018 | 2020 | 2022 |
+|---|---|---|---|
+| Pollen_DAP_days | 0.390 | 0.187 | 0.373 |
+| Silk_DAP_days | 0.366 | 0.196 | 0.327 |
+| Plant_Height_cm | 0.327 | 0.313 | 0.233 |
+| Ear_Height_cm | 0.325 | 0.275 | 0.256 |
+| Grain_Moisture | 0.241 | 0.247 | 0.294 |
+| Twt_kg_m3 | 0.206 | 0.199 | 0.286 |
+| **Yield_Mg_ha** | **0.064** | **0.016** | **0.275** |
+
+So these traits are several times more predictable from markers than yield is for exactly the
+hybrids the model ranks worst. The 2026-12-16 within-family diagnostic put the model's year-ahead
+deficit in one place: ranking lines inside a new tester's family, where it falls back to
+heterozygosity. Flowering time and plant height are what separate lines inside a family.
+
+**Honest limit.** Used as a *direct* predictor of yield the trait signal is weak: sign-aligned
+predicted flowering ranks new-hybrid yield at 0.101 / -0.011 / 0.150, and predicted stalk lodging
+at 0.067 / 0.068 / 0.167, against heterozygosity's 0.044 / 0.041 / 0.163. The claim under test is
+about the representation the encoder learns, not about the traits as features, and that is why the
+traits enter as auxiliary targets and never as model inputs or outputs.
+
+**Design.** `scripts/build_aux_traits.py` writes `data/results/aux_traits/v1/aux_traits.csv.gz`:
+each trait averaged over a hybrid's replicate plots in an environment, then z-scored within that
+environment, keyed by (Env, Hybrid). Coverage of X_train rows is 0.85-1.00 per trait and 1.00 for
+at least one trait. Environment statistics use only that environment's rows and every environment
+sits in one year, so nothing crosses the train/test boundary; the traits are training-side targets
+and are not needed to predict any year.
+
+A `nn.Linear(n_embd, 6)` head reads the same CLS token as the yield head and is trained under a
+masked Huber loss (`utils.loss.aux_trait_loss`, delta 1.0) at weight `AUX_WEIGHT=0.3`, which puts
+the auxiliary term near 14% of the total loss at initialization. An unmeasured trait contributes
+no gradient. The yield head, the calibration heads and the loss on yield are unchanged, so the
+auxiliary task can only act through the shared trunk.
+
+Everything else is the frozen recipe, including `GBS=8192, LR=1e-4`. The batch and learning rate
+test above is measured against the same control, so the two treatments stay independent and
+neither depends on the other's outcome.
+
+**Reads, fixed in advance.** The same as the batch test: R1 primary on 2024 new hybrids
+(+/- 0.02 and an interval excluding 0), R2 known hybrids must not fall by more than 0.02, R3 all
+rows reported with R1. Seeds 1-3 against control 6156679.
+
+**Pre-committed actions.**
+- R1 helps: KEEP, then test whether the gain is in within-family line ranking, where the probe says
+  it should be, and whether it combines with whatever the batch test leaves.
+- No clear difference: ITERATE once on the weight only (`AUX_WEIGHT` 0.1 and 1.0, one seed each as
+  a range-finder before any 3-seed claim), since a null at a single weight does not test the idea.
+- Hurts: PARK, and record that auxiliary trait supervision competes with the yield objective
+  rather than informing it.
+
+**Runs.** Smoke first, then:
+
+    CELLS="1 2 3" AUX_TRAITS_PATH=data/results/aux_traits/v1/aux_traits.csv.gz \
+      sbatch -p extended -t 12:00:00 selection_free.slurm
