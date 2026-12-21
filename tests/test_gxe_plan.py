@@ -354,6 +354,30 @@ class LossBehaviorTests(unittest.TestCase):
         self.assertTrue(torch.all(scale > 0))
         self.assertAlmostEqual(float(rank_pcc), float(total_pcc), places=6)
 
+    def test_aux_trait_loss_ignores_unmeasured_traits(self):
+        import torch
+        from utils.loss import aux_trait_loss
+
+        pred = torch.zeros(2, 3)
+        target = torch.tensor([[1.0, 0.0, 9.0], [1.0, 0.0, -9.0]])
+        # The third trait is unmeasured, so its filled target must not reach the loss.
+        mask = torch.tensor([[1.0, 1.0, 0.0], [1.0, 1.0, 0.0]])
+
+        masked = aux_trait_loss(pred, target, mask)
+        measured_only = aux_trait_loss(pred[:, :2], target[:, :2], mask[:, :2])
+        self.assertAlmostEqual(float(masked), float(measured_only), places=6)
+
+    def test_aux_trait_loss_is_differentiable_when_nothing_is_measured(self):
+        import torch
+        from utils.loss import aux_trait_loss
+
+        pred = torch.zeros(2, 3, requires_grad=True)
+        loss = aux_trait_loss(pred, torch.ones(2, 3), torch.zeros(2, 3))
+        loss.backward()
+
+        self.assertEqual(float(loss), 0.0)
+        self.assertTrue(torch.isfinite(pred.grad).all())
+
 
 if __name__ == "__main__":
     unittest.main()

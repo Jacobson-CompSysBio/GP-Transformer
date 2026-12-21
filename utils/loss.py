@@ -58,6 +58,33 @@ def moe_load_balance_loss(gate_weights: torch.Tensor, num_experts: int):
     loss = num_experts * torch.sum(f_i * P_i)
     return loss
 
+def aux_trait_loss(pred, target, mask, delta: float = 1.0):
+    """
+    Masked Huber loss on secondary traits, averaged over the observed (row, trait) entries.
+
+    The targets are already z-scored within their environment (scripts/build_aux_traits.py), so
+    regressing on them asks the shared representation for each trait's within-environment ranking,
+    the same quantity the yield objective scores. Huber keeps a few extreme plots from dominating.
+
+    Args:
+        pred: [B, T] auxiliary head output
+        target: [B, T] within-environment z-scores, 0 where unmeasured
+        mask: [B, T] 1.0 where the trait was measured for that row
+        delta: Huber transition point, in z units
+
+    Returns a zero scalar that still carries a gradient when nothing in the batch is measured.
+    """
+    pred = pred.float()
+    target = target.to(pred.device).float()
+    mask = mask.to(pred.device).float()
+
+    per_entry = F.huber_loss(pred, target, reduction="none", delta=delta)
+    observed = mask.sum()
+    if observed.item() == 0:
+        return (pred * 0.0).sum()
+    return (per_entry * mask).sum() / observed.clamp_min(1.0)
+
+
 ### per-env losses ###
 def envwise_spearman(pred, target, env_id):
     """

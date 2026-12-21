@@ -7,7 +7,7 @@ import torch.nn.functional as F
 import pandas as pd
 import numpy as np
 from dataclasses import dataclass
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from torch.utils.data import Dataset, DataLoader
 from sklearn.preprocessing import StandardScaler
@@ -271,6 +271,7 @@ class GxE_Dataset(Dataset):
                  parent_vocab: Optional[Dict[str, int]] = None,
                  decomposition_path: Optional[str] = None,
                  decomposition_payload: Optional[Dict[str, object]] = None,
+                 aux_traits_path: Optional[str] = None,
                  ):
         
         """
@@ -310,6 +311,8 @@ class GxE_Dataset(Dataset):
             parent_vocab (Optional[Dict[str, int]]): train-fitted parent vocabulary, with 0 reserved for UNK
             decomposition_path (Optional[str]): JSON from fit_decomposition.py for SINN-style targets
             decomposition_payload (Optional[Dict[str, object]]): pre-loaded decomposition dict
+            aux_traits_path (Optional[str]): aux_traits.csv.gz from build_aux_traits.py, the
+                within-environment z-scores of the secondary traits used as auxiliary targets
         """
         super().__init__()
         self.split = split
@@ -717,6 +720,36 @@ class GxE_Dataset(Dataset):
             self.decomp_ge = ge_hat.reset_index(drop=True)
             self.has_decomposition = True
 
+        ### OPTIONAL SECONDARY-TRAIT AUXILIARY TARGETS ###
+        self.aux_traits_path = aux_traits_path
+        self.aux_trait_names: List[str] = []
+        self.has_aux_traits = False
+        if aux_traits_path is not None and split not in ("sub", "test"):
+            aux = pd.read_csv(aux_traits_path)
+            self.aux_trait_names = [c for c in aux.columns if c not in ("Env", "Hybrid")]
+            if not self.aux_trait_names:
+                raise ValueError(f"{aux_traits_path} has no trait columns beside Env/Hybrid")
+
+            keys = pd.DataFrame({
+                "Env": self.meta["Env"].astype(str).values,
+                "Hybrid": self.meta["Hybrid"].astype(str).values,
+            })
+            aux["Env"] = aux["Env"].astype(str)
+            aux["Hybrid"] = aux["Hybrid"].astype(str)
+            merged = keys.merge(aux, on=["Env", "Hybrid"], how="left")
+
+            values = merged[self.aux_trait_names].astype(float)
+            mask = values.notna()
+            # A trait a row never measured contributes no gradient, so its filled value is unused.
+            self.aux_values = values.fillna(0.0).reset_index(drop=True)
+            self.aux_mask = mask.astype(float).reset_index(drop=True)
+            self.has_aux_traits = True
+            covered = float(mask.any(axis=1).mean())
+            per_trait = ", ".join(
+                f"{name.replace('_z', '')} {mask[name].mean():.2f}" for name in self.aux_trait_names
+            )
+            print(f"[AuxTraits] {len(self.aux_trait_names)} traits on {covered:.3f} of {split} rows ({per_trait})")
+
         # block size for tokenizers, etc.
         self.block_size = self.g_data.shape[1]
         self.n_env_fts = len(self.e_cols)
@@ -774,6 +807,9 @@ class GxE_Dataset(Dataset):
             y_dict = {"y": y_total, "env_id": env_id, "hybrid_id": hybrid_id}
             if self.split == "outer_val":
                 y_dict["row_index"] = torch.tensor(int(self.meta["row_index"].iloc[index]), dtype=torch.long)
+            if self.has_aux_traits:
+                y_dict["aux"] = torch.tensor(self.aux_values.iloc[index].values, dtype=torch.float32)
+                y_dict["aux_mask"] = torch.tensor(self.aux_mask.iloc[index].values, dtype=torch.float32)
             if self.has_decomposition:
                 y_dict["g_hat"] = torch.tensor([self.decomp_g.iloc[index]], dtype=torch.float32)
                 y_dict["e_hat"] = torch.tensor([self.decomp_e.iloc[index]], dtype=torch.float32)
@@ -793,6 +829,9 @@ class GxE_Dataset(Dataset):
             'env_id': env_id,
             'hybrid_id': hybrid_id,
         }
+        if self.has_aux_traits:
+            targets["aux"] = torch.tensor(self.aux_values.iloc[index].values, dtype=torch.float32)
+            targets["aux_mask"] = torch.tensor(self.aux_mask.iloc[index].values, dtype=torch.float32)
         if self.has_decomposition:
             targets["g_hat"] = torch.tensor([self.decomp_g.iloc[index]], dtype=torch.float32)
             targets["e_hat"] = torch.tensor([self.decomp_e.iloc[index]], dtype=torch.float32)

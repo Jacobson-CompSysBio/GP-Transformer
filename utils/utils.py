@@ -254,6 +254,7 @@ def make_run_name(args) -> str:
     envcat = "env1h+" if env_cat_mode == "onehot" else ""
     # full-data runs train on the LEO environments too; never share a name with held-out runs
     envcat += "fulldata+" if _get_arg_env("full_data", "FULL_DATA", False, str2bool) else ""
+    envcat += "auxtrait+" if _get_arg_env("aux_traits_path", "AUX_TRAITS_PATH", None, str) else ""
 
     if (not full_transformer) and (args.gxe_enc in ["tf", "mlp", "cnn"]):
         gxe = f"{args.gxe_enc}+"

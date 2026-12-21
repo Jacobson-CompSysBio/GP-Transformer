@@ -22,3 +22,4 @@ class Config:
     use_parent_embeddings: bool = False
     use_dual_channel: bool = False
     n_parents: int = 1
+    n_aux_traits: int = 0 # secondary traits predicted beside yield as auxiliary supervision

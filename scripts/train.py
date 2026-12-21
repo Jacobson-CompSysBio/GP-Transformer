@@ -29,6 +29,7 @@ from utils.loss import (
     macro_env_pearson,
     envwise_mse,
     envwise_ccc,
+    aux_trait_loss,
 )
 from utils.utils import *
 from utils.utils import EnvStratifiedSampler, str2bool
@@ -167,6 +168,13 @@ def main():
     backtest_fold_id = _get_arg_or_env("backtest_fold_id", "BACKTEST_FOLD_ID", None, str)
     if val_scheme == "backtest" and (not backtest_assignments_path or not backtest_fold_id):
         raise ValueError("VAL_SCHEME=backtest requires BACKTEST_ASSIGNMENTS_PATH and BACKTEST_FOLD_ID")
+    # Secondary traits as extra supervision for the shared representation
+    # (scripts/build_aux_traits.py). Training-side only: nothing predicts them at evaluation.
+    aux_traits_path = _get_arg_or_env("aux_traits_path", "AUX_TRAITS_PATH", None, str)
+    aux_weight = _get_arg_or_env("aux_weight", "AUX_WEIGHT", 0.3, float)
+    aux_huber_delta = _get_arg_or_env("aux_huber_delta", "AUX_HUBER_DELTA", 1.0, float)
+    if aux_traits_path and not Path(aux_traits_path).exists():
+        raise ValueError(f"AUX_TRAITS_PATH does not exist: {aux_traits_path}")
     # Fixed-epoch checkpoints (epoch_XXXX.pt) and training past early stopping. After early
     # stopping fires, best_leo.pt stays at the epoch the recipe would have kept, and training
     # continues until MIN_EPOCHS so the fixed-epoch checkpoints exist for every run.
@@ -272,6 +280,7 @@ def main():
         proxy_disjoint_from_leo=proxy_disjoint_from_leo,
         backtest_assignments_path=backtest_assignments_path,
         backtest_fold_id=backtest_fold_id,
+        aux_traits_path=aux_traits_path,
     )
     env_scaler = train_ds.scaler
     y_scalers = train_ds.label_scalers
@@ -420,7 +429,8 @@ def main():
                     calibration_mode=calibration_mode,
                     use_parent_embeddings=use_parent_embeddings,
                     use_dual_channel=use_dual_channel,
-                    n_parents=train_ds.n_parents)
+                    n_parents=train_ds.n_parents,
+                    n_aux_traits=len(train_ds.aux_trait_names))
     config.debug_probe = debug_probe
     g_encoder_type = _get_arg_or_env("g_encoder_type", "G_ENCODER_TYPE", "dense", str)
     moe_num_experts = _get_arg_or_env("moe_num_experts", "MOE_NUM_EXPERTS", 4, int)
@@ -965,6 +975,18 @@ def main():
                     _debug_sync_probe(True, rank, "rank_pred", rank_pred)
                     _debug_sync_probe(True, rank, "total_pred", total_pred)
                 loss_total, loss_parts = loss_function(rank_pred, y_true, env_id=env_id)
+
+                # Secondary traits pull on the shared representation only; the yield head is
+                # untouched, so a trait can inform the encoder without entering the prediction.
+                if train_ds.has_aux_traits and aux_weight > 0.0:
+                    aux_term = aux_trait_loss(
+                        preds["aux"],
+                        yb["aux"].to(device, non_blocking=True),
+                        yb["aux_mask"].to(device, non_blocking=True),
+                        delta=aux_huber_delta,
+                    )
+                    loss_total = loss_total + aux_weight * aux_term
+                    loss_parts["aux"] = float(aux_term.detach())
 
                 # Add contrastive loss if enabled (with warmup).
                 if use_g_contrastive or use_e_contrastive:

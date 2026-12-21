@@ -148,6 +148,13 @@ class FullTransformer(nn.Module):
         self.head = nn.Linear(config.n_embd, 1)
         nn.init.normal_(self.head.weight, std=0.01)
         nn.init.zeros_(self.head.bias)
+        # Secondary traits share the CLS representation; they are supervision, never an output.
+        self.n_aux_traits = int(getattr(config, "n_aux_traits", 0))
+        self.aux_head = None
+        if self.n_aux_traits > 0:
+            self.aux_head = nn.Linear(config.n_embd, self.n_aux_traits)
+            nn.init.normal_(self.aux_head.weight, std=0.01)
+            nn.init.zeros_(self.aux_head.bias)
         self.scale_head = None
         self.shift_head = None
         self.calibration_eps = 1e-4
@@ -271,6 +278,7 @@ class FullTransformer(nn.Module):
 
         rank_pred = self.head(tokens[:, 0])
         _debug_stage(self.debug_probe, "fulltf.rank_pred", rank_pred)
+        aux_pred = self.aux_head(tokens[:, 0]) if self.aux_head is not None else None
         if self.calibration_mode == "env_affine":
             scale_raw = self.scale_head(env_input_repr)
             _debug_stage(self.debug_probe, "fulltf.scale_raw", scale_raw)
@@ -292,6 +300,11 @@ class FullTransformer(nn.Module):
             }
         else:
             pred = rank_pred
+
+        if aux_pred is not None:
+            if not isinstance(pred, dict):
+                pred = {"total": pred, "rank": rank_pred}
+            pred["aux"] = aux_pred
 
         if return_g_embeddings and return_e_embeddings:
             return pred, g_embed, e_embed
