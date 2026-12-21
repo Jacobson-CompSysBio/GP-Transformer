@@ -69,10 +69,10 @@ class FullTransformer(nn.Module):
         self.n_parent_tokens = 2 if self.use_parent_embeddings and int(getattr(config, "n_parents", 1)) > 1 else 0
         if self.g_input_type not in {"tokens", "grm"}:
             raise ValueError(f"config.g_input_type must be 'tokens' or 'grm' (got {self.g_input_type})")
-        if self.snp_tokenizer not in {"shared", "feature_affine"}:
+        if self.snp_tokenizer not in {"shared", "feature_affine", "shared_feature_affine"}:
             raise ValueError(f"Unsupported SNP tokenizer: {self.snp_tokenizer}")
-        if self.snp_tokenizer == "feature_affine" and (self.g_input_type != "tokens" or self.use_dual_channel):
-            raise ValueError("feature_affine SNP tokenization requires token dosages and use_dual_channel=False")
+        if self.snp_tokenizer != "shared" and (self.g_input_type != "tokens" or self.use_dual_channel):
+            raise ValueError(f"{self.snp_tokenizer} SNP tokenization requires token dosages and use_dual_channel=False")
         if self.calibration_mode not in {"none", "env_affine"}:
             raise ValueError(f"config.calibration_mode must be 'none' or 'env_affine' (got {self.calibration_mode})")
 
@@ -105,6 +105,9 @@ class FullTransformer(nn.Module):
             self.g_scalar_proj = nn.Linear(1, config.n_embd)
             self.g_additive_proj = None
             self.g_dominance_proj = None
+        if self.snp_tokenizer == "shared_feature_affine":
+            self.g_feature_weight = nn.Parameter(torch.zeros(config.block_size, config.n_embd))
+            self.g_feature_bias = nn.Parameter(torch.zeros(config.block_size, config.n_embd))
         if self.n_parent_tokens:
             self.parent_embed = nn.Embedding(int(getattr(config, "n_parents", 1)), config.n_embd)
         else:
@@ -210,11 +213,13 @@ class FullTransformer(nn.Module):
         e = x["e_data"]            # (B, Feats)
         B, Tm = g.shape
         # embeddings
-        if self.snp_tokenizer == "feature_affine":
+        if self.snp_tokenizer in {"feature_affine", "shared_feature_affine"}:
             if Tm != self.config.block_size:
                 raise ValueError(f"Expected {self.config.block_size} SNPs in checkpoint order, got {Tm}")
             # Dataset tokens encode dosage 0/1/2; centering at one needs no fitted statistics.
             g_tok = (g.float() - 1.0).unsqueeze(-1) * self.g_feature_weight + self.g_feature_bias
+            if self.snp_tokenizer == "shared_feature_affine":
+                g_tok = self.g_embed(g.long()) + g_tok
         elif self.use_dual_channel:
             _debug_note(self.debug_probe, "fulltf.build_tokens.before_g_adddom")
             g_tok = (

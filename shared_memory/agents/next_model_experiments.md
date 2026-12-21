@@ -334,7 +334,7 @@ that an architecture will attain 0.458 on this dataset.
 - Kusmec, Negus and Yu (G3 2026), [Critical evaluation of feed-forward neural networks for genomic prediction](https://pubmed.ncbi.nlm.nih.gov/41442545/): maize-specific evidence against assuming generic network complexity or SNP PCA improves genomic prediction.
 - Fernandes et al. (TAG 2024), [Combining genetic and environmental data for maize grain yield prediction](https://link.springer.com/article/10.1007/s00122-024-04687-w): engineered environmental inputs can help G2F prediction; their tested model is LightGBM, so using the representation in a neural model is a proposed transfer of the idea.
 
-## 2026-12-21 - Feature-specific SNP tokenizer [RUNNING]
+## 2026-12-21 - Feature-specific SNP tokenizer [ITERATE: incomplete experiment]
 
 The user selected this experiment after the literature review. Branch `snp-tokenizer` adds
 `SNP_TOKENIZER=feature_affine` to the existing FullTransformer. Each locus j gets its own
@@ -405,3 +405,251 @@ reloaded and evaluated successfully with canonical `test/*` W&B fields. This is 
 smoke result, not a multi-seed performance claim. Main 6210745 started at 11:27 EST on four
 nodes (32 GPUs), from commit **81fb16c**, with zero modified tracked files; its startup log
 confirms GBS 8192, microbatch 256, seeds 1-3 and 401 epochs.
+
+### Run audit and partial outcome, 2026-12-21
+
+**Job 6210745 FAILED, exit 1, at 15:12:27 EST; it did not complete three seeds.**
+The two W&B training runs do not mean two complete training-and-evaluation cells:
+
+- **Seed 1**, W&B `87jm4k7m`: trained through epoch 400, saved all sixteen fixed
+  checkpoints, evaluated all sixteen on 2024 and published the checkpoint curve.
+- **Seed 2**, W&B `6rku6let`: trained through epoch 400 and saved all sixteen fixed
+  checkpoints, but its distributed training step subsequently failed. Slurm reports
+  `Bus error` on tasks 8-15 of `frontier10307`, then cancellation of step 6210745.1
+  at 15:11:19. The launcher returned before any seed-2 evaluation or publication.
+  Its W&B training summary has epoch 400 but no `test/*` results from this job.
+- **Seed 3**: failed at startup in `utils.dataset -> sklearn -> scipy.interpolate`
+  with `ImportError: cannot import name '_ppoly' from partially initialized module`.
+  There is no seed-3 checkpoint directory, fixed checkpoint, evaluation or W&B run ID.
+  This is a failed training startup, not a completed seed with missing telemetry.
+
+Evidence: `sacct -j 6210745`, `logs/snp-affine-main-6210745.out` and `.err`, the
+per-seed files in `logs/ckpt_ids/` and `logs/run_ids/`, saved fixed checkpoints and
+the local W&B summaries. These observations do not establish the root cause of
+either runtime failure.
+
+The epoch-400 validation PCC (0.43810 for seed 2) is an **in-sample monitor**:
+`FULL_DATA=True` trains on those LEO environments. It is not 2024 performance.
+W&B's final checkpoint score, the descriptive maximum, the mean of checkpoint
+scores, and the score of averaged checkpoint predictions are different quantities.
+Use the registered average of predictions for the experiment's ranking read.
+
+**Recovery.** Job **6212700**, submitted through
+`logs/snpaff_recover_seed2.slurm`, evaluates seed 2's sixteen saved checkpoints on
+one batch/debug node using the unchanged `scripts/eval.py`. It performs no training
+and disables W&B writes. The evaluation gap can be recovered without retraining
+seed 2; seed 3 still requires a training run. Operational disposition is **ITERATE
+to complete the evidence**; the registered three-seed architecture/ensemble gate
+cannot yet be applied. The frozen recipe and incumbent neural ensemble are retained.
+
+Recovery 6212700 **COMPLETED, exit 0**, in **6m15s**. All 32 prediction files
+(two seeds x sixteen checkpoints) have finite predictions and labels, no duplicate
+keys, and exactly the canonical 9,486 (Env, Hybrid) pairs in 22 environments,
+including 8,314 new-hybrid rows. Labels match canonical truth within 1e-12.
+Seed 2's recovered metrics are local only; its W&B `test/*` curve was not backfilled.
+
+**Provisional ranking read: seeds 1-2 only.** All recipe predictions use the
+registered equal-weight average of within-environment z-scored predictions from
+epochs 25-400. Match standalone control 6156679 to the same two seeds; the
+incumbent remains its original five-seed control / five-seed Wide & Deep blend.
+
+| recipe | all | new | known |
+|---|---:|---:|---:|
+| feature-affine tokenizer, seeds 1-2 | 0.38959 | 0.30161 | 0.62206 |
+| frozen control, seeds 1-2 | 0.39799 | 0.31316 | 0.62036 |
+| incumbent neural ensemble, 5 + 5 seeds | 0.42098 | 0.34470 | 0.62369 |
+
+Tokenizer minus matched control, with 10,000 environment x seed bootstrap draws
+(random seed 0), recomputing prediction ensembles:
+
+| subset | difference | 95% interval | bootstrap SD |
+|---|---:|---:|---:|
+| all (primary) | -0.00839 | [-0.04024, +0.02634] | 0.01730 |
+| new | -0.01155 | [-0.05482, +0.03666] | 0.02375 |
+| known | +0.00170 | [-0.01887, +0.02537] | 0.01138 |
+
+Across individual seeds, all-row PCC is **0.38394 +/- 0.00457 seed SD** versus
+control **0.38930 +/- 0.01820**; new-hybrid PCC is **0.29446 +/- 0.01107** versus
+**0.30274 +/- 0.02672**. Seed 1 loses to its matched control on all/new hybrids,
+whereas seed 2 improves on both. The ensemble scores and these seed means are
+different estimands. Two seeds cannot establish the registered multi-seed claim;
+the negative standalone point estimate does not establish harm.
+
+**Exploratory tester diagnostic, outside the registered decision rule.** Among
+new hybrids within LH287, PCC is **0.29432 vs 0.24674**, difference **+0.04758
+[+0.01357, +0.09067]**, bootstrap SD 0.01918 (3,716 rows, 13 environments).
+Within PHP02 it is **0.31147 vs 0.29844**, difference **+0.01303
+[-0.02614, +0.05595]**, SD 0.02072 (4,598 rows, 15 environments). These intervals
+also resample environments and the two seeds, and remain exploratory partial
+evidence. Within-tester ranking improves in point estimate despite lower aggregate
+new-hybrid PCC. In the **six** environments containing both testers among new
+hybrids, the actual LH287 mean yield exceeds PHP02 by 0.74-2.07 Mg/ha. The control
+predicts that direction in 6/6, but the tokenizer in 2/6; the tokenizer's predicted
+mean gaps are near zero. This suggests weakened separation between tester families
+may offset better ranking within them; it is not a confirmed mechanism. See
+`tester_paired.csv` and `new_tester_mean_gaps.csv`; the latter contains only the
+six shared environments, not all 22 environments.
+
+**Incremental ensemble read.** Separately z-score the full incumbent and candidate
+recipe average within each complete environment, then mix at the registered weights:
+
+| candidate weight | all | new | known |
+|---|---:|---:|---:|
+| 0 | 0.42098 | 0.34470 | 0.62369 |
+| 0.1 | 0.42106 | 0.34460 | 0.62516 |
+| 0.25 | 0.41981 | 0.34279 | 0.62660 |
+| 0.5 | 0.41402 | 0.33497 | 0.62711 |
+
+The best tested all-row weight, 0.1, adds **+0.00007 [-0.00185, +0.00209]**,
+bootstrap SD **0.00100**, compared with the pre-registered KEEP threshold of
+at least +0.003 and a positive interval. This provisional read does not meet it.
+A positive tested weight very slightly improves the point estimate, so the literal
+CUT condition (no improving positive weight, plus a standalone loss) is not met
+either. Retain the incumbent at weight zero; make no new tokenizer-setting choice
+from this incomplete experiment. Weight uncertainty is conditional on this 2024
+development search and is not adjusted for choosing the weight.
+
+**Calibration and checkpoint diagnostic.** At epoch 400, raw-yield macro env-MSE
+across the two seeds is **11.0368 +/- 0.4959 seed SD**, compared with control
+**13.4128 +/- 0.9991**. This is a descriptive checkpoint diagnostic, not calibration
+of the registered normalized ensemble, which has no yield-scale MSE. Both trained
+tokenizer seeds have their descriptive maximum 2024 all-row checkpoint score at
+epoch 50 (0.40573 / 0.41050); their final epoch-400 scores are 0.36545 / 0.36491.
+Choosing an early checkpoint using this read would be a new retrospective 2024
+development decision. The registered average above was kept unchanged.
+
+Outputs: `data/results/checkpoint_selection_2024/next_model_20261221/snpaff_partial/`.
+`scores.csv`, `paired.csv`, `per_seed_scores.csv`, `per_tester.csv` and
+`epoch400_calibration.csv` contain the partial result. `manifest.json` describes
+the averaging, blend and bootstrap; `prediction_validation.json` records all 32
+file checks. All eighteen balanced-seed moment-based PCC estimates agree with the
+shared scorer within 1e-12, and the reconstructed incumbent agrees with its saved
+prediction file within 1e-10. Bootstrap seeds are resampled independently within
+each recipe, with shared environment draws; each blend reuses its corresponding
+incumbent draws. The earlier seed-1-only snapshot is in `snpaff_partial_seed1/`.
+
+**Next required evidence:** train and evaluate the missing seed 3 under the same
+recipe, then recompute the three-seed standalone and ensemble reads before an
+architecture disposition. No seed-3 retraining or further model search was launched.
+Historical transfer has not been tested. All performance reported here is
+retrospective 2024 development performance; the >0.458 goal remains unmet.
+
+## 2026-12-21 - Follow-up diagnosis: preserve predicted family means [ITERATE]
+
+The user asked what to do next given the recent architecture results. Before
+recommending another backbone, test whether the existing tokenizer's improved
+within-family rankings can contribute when the incumbent retains responsibility
+for separation between families. This is a **new exploratory 2024 development
+read after inspecting tester diagnostics**, outside the tokenizer's original
+registered global-blend design. No model was trained or changed.
+
+Normalize the incumbent and two-seed tokenizer ensemble separately within each
+complete environment. For each (Env, tester), retain the incumbent's predicted
+group mean and blend the two models' centered prediction residuals. Test weights
+{0, 0.1, 0.25, 0.5, 0.75, 1}. A second variant first rescales the candidate's
+residual SD to the incumbent's residual SD within that group. All means and scales
+come from predictions, never from group yield labels. The output is rank-only;
+it does not establish a calibrated yield prediction.
+
+| construction, candidate weight 0.25 | all | new | known |
+|---|---:|---:|---:|
+| incumbent | 0.42098 | 0.34470 | 0.62369 |
+| preserve incumbent family means | 0.42381 | 0.34897 | 0.62441 |
+| also match family residual SD | 0.42410 | 0.34915 | 0.62494 |
+
+For the SD-matched variant, differences versus incumbent are **all +0.00311
+[+0.00022, +0.00567], bootstrap SD 0.00142; new +0.00445
+[+0.00047, +0.00812], SD 0.00196; known +0.00125
+[-0.00114, +0.00308], SD 0.00106**. The mean-only variant adds +0.00282
+[+0.00006, +0.00560], SD 0.00145, on all rows. Both variants peak at weight
+0.25 on the tested all-row grid. These are **partial two-seed, conditional,
+unadjusted development intervals** after searching variants and weights; they
+do not satisfy the project's three-seed verification rule or retrospectively
+pass a pre-registered KEEP gate. Retain 0.42098 as the incumbent until confirmation.
+
+Uncertainty uses 10,000 bootstrap draws (seed 0), jointly resampling environments
+and independently resampling seeds in control, Wide & Deep and tokenizer recipes.
+Every draw recomputes all environment and family normalizations and reuses its
+incumbent in the paired blend. All thirty balanced-seed nonzero-weight PCCs agree
+with the initial shared-scorer grid within 1e-12. Family means are preserved
+within 1e-12. Outputs in `snpaff_partial/`:
+`family_preserving_blend_grid.csv`, `family_preserving_blend_paired.csv` and
+`family_preserving_blend_manifest.json`.
+
+**Recommended order; not submitted.**
+
+1. Complete missing tokenizer seed 3 after a fresh-allocation import smoke, then
+   evaluate the original registered comparison and this explicitly exploratory
+   family-preserving blend. Use three seeds and environment x seed uncertainty;
+   a new seed does not make 2024 an untouched evaluation year.
+2. If a tokenizer follow-up is pursued, make one controlled representation change:
+   preserve the baseline's shared three-state genotype embedding and add a
+   zero-initialized locus-specific dosage/bias correction. The tested affine
+   replacement removes the independent genotype-state lookup: at each locus,
+   token(1) is the midpoint of token(0) and token(2). The nonlinear transformer
+   can still learn nonadditive effects, so this is a hypothesis about a useful
+   input representation, not proof that dominance cannot be represented. Keeping
+   the lookup directly preserves its separate heterozygous-state embedding.
+   This differs from the previous shared additive/dominance replacement and
+   parent-token tests. Keep loss, schedule, data and calibration fixed.
+3. Keep the original control / Wide & Deep ensemble as the reference and judge
+   candidates by incremental all-row performance. Defer a broad architecture or
+   auxiliary-weight search. The current evidence does not show that capacity is
+   the limiting factor. Before committing to environmental representation work,
+   recheck ranking sensitivity to environmental inputs under the current recipe;
+   the older zero-environment comparison did not establish a gain from them.
+
+## 2026-12-21 - Seed 3 retry and shared-state locus correction [ITERATE]
+
+The user authorized resubmitting the missing feature-affine seed 3 and implementing
+the shared genotype embedding plus locus-specific correction while that run trains.
+
+**Original experiment continuation.** Job **6212956**, `snpaff-seed3`, uses four
+extended nodes and the unchanged `feature_affine` recipe: seed 3, GBS 8192,
+LR 1e-4, 401 epochs and all sixteen fixed checkpoints 25-400. It runs from a
+detached local source clone pinned to **81fb16c**, the same code revision as
+6210745, at
+`/lustre/orion/syb111/proj-shared/Personal/krusepi/runtime/gxe-snpaff-seed3-20261221-81fb16c`.
+This is a frozen runtime copy, not the feature-development checkout; data, logs,
+checkpoints and W&B directories link to the existing project locations. Changes
+on branch `snp-locus-correction` cannot change its training or subsequent evaluation.
+
+Launcher: `logs/snpaff_seed3.slurm`; output `logs/snpaff-seed3-6212956.out` and `.err`.
+All four allocated nodes passed imports of torch, scipy.interpolate._ppoly,
+sklearn and the pinned dataset module, with CUDA available. Training then started
+with 32 ranks, microbatch 256, zero modified source files and W&B run
+[uvozvdwo](https://wandb.ai/jail-ai/gxe-transformer/runs/uvozvdwo).
+Its run/checkpoint ID files use suffix `6212956_s3`; seeds 1-2 retain suffixes
+`6210745_s1` and `6210745_s2`. Combine these explicit run IDs for the final
+three-seed analysis; do not mistake job 6210745 alone for a complete experiment.
+
+**Correction implementation.** `SNP_TOKENIZER=shared_feature_affine` (CLI
+`--snp_tokenizer shared_feature_affine`) computes, at ordered locus j,
+
+    token_j = shared_genotype_embedding[dosage_j] + (dosage_j - 1) * w_j + b_j
+
+Both w_j and b_j are initialized to zero. The original independent genotype-state
+lookup, including its heterozygous state, stays trainable. Zero initialization
+consumes no extra random draws, so the common model parameters and initial
+predictions match the shared-tokenizer baseline exactly under the same seed.
+Only token dosage inputs are supported; GRM and dual-channel combinations fail
+explicitly. The default shared tokenizer and the original feature-affine replacement
+remain available, and saved checkpoint config controls evaluation. Run names use
+`snpres` to distinguish the correction from `snpaff` replacement runs. No loss,
+training data, calibration rule or full-training schedule was changed.
+
+**Verification.** Before the model change, `pytest tests/` had **48 passes and two
+pre-existing failures**; afterward it has **51 passes and the same two failures**:
+`test_decomposition_loader_never_cartesian_expands_replicates` and
+`test_proxy_same_tester_can_be_disjoint_from_leo_envs`. These concern other dataset
+paths, not full-data FullTransformer training. Logs are
+`logs/locus_correction_tests_before.log` and `logs/locus_correction_tests_after.log`.
+Tests cover identical baseline initialization and predictions with dense/MoE trunks
+and both calibration modes, learned locus corrections added to the genotype-state
+lookup, end-to-end gradients to both paths, invalid inputs, CLI/run naming, and
+checkpoint restoration with nonzero learned correction weights and biases.
+
+The implementation is ready for a short GPU training/evaluation smoke. This is
+not a performance disposition or authorization to interpret a smoke score as a
+three-seed result. The user requested implementation alongside the existing seed-3
+run; a full multi-seed correction campaign has not been submitted.

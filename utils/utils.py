@@ -65,8 +65,9 @@ def parse_args():
     p.add_argument("--residual", type=str2bool, default=False)
     p.add_argument("--g_input_type", type=str, default="tokens", choices=["tokens", "grm"],
                    help="Genotype input representation: tokenized markers ('tokens') or GRM-standardized features ('grm').")
-    p.add_argument("--snp_tokenizer", choices=["shared", "feature_affine"], default=None,
-                   help="FullTransformer SNP embedding; defaults to SNP_TOKENIZER or the legacy shared embedding.")
+    p.add_argument("--snp_tokenizer", choices=["shared", "feature_affine", "shared_feature_affine"], default=None,
+                   help="FullTransformer SNP embedding; shared_feature_affine adds a zero-initialized locus correction. "
+                        "Defaults to SNP_TOKENIZER or the legacy shared embedding.")
     p.add_argument("--env_categorical_mode", type=str, default="drop", choices=["drop", "onehot"],
                    help="Env categorical handling: 'drop' (legacy baseline) or 'onehot' (added feature path).")
     p.add_argument("--env_cat_embeddings", type=str2bool, default=None,
@@ -229,7 +230,8 @@ def make_run_name(args) -> str:
     cal = "affcal+" if getattr(args, "calibration_mode", "none") == "env_affine" else ""
     parent = "parent+" if getattr(args, "use_parent_embeddings", False) else ""
     dual = "adddom+" if getattr(args, "use_dual_channel", False) else ""
-    snp = "snpaff+" if _get_arg_env("snp_tokenizer", "SNP_TOKENIZER", "shared", str) == "feature_affine" else ""
+    snp = {"feature_affine": "snpaff+", "shared_feature_affine": "snpres+"}.get(
+        _get_arg_env("snp_tokenizer", "SNP_TOKENIZER", "shared", str), "")
     # Contrastive mode can come from args or environment.
     # Keep this robust to legacy boolean-style values.
     contrastive_mode_raw = _get_arg_env("contrastive_mode", "CONTRASTIVE_MODE", "none", str)

@@ -119,6 +119,7 @@ Key flags:
 | `--proxy_validation_mode` | `none`, `same_tester_novel_cross` | Optional proxy diagnostic logged beside canonical LEO metrics; not used for checkpoint selection |
 | `--use_parent_embeddings` | bool | Add parent ID tokens with `UNK=0` for unseen parents |
 | `--use_dual_channel` | bool | Use additive and dominance marker channels |
+| `--snp_tokenizer` | `shared`, `feature_affine`, `shared_feature_affine` | FullTransformer genotype embedding; `shared_feature_affine` retains the shared genotype-state lookup and adds a zero-initialized dosage weight and bias per locus |
 
 Recommended launch path:
 

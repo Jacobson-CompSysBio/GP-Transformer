@@ -361,29 +361,92 @@ class SnpTokenizerTests(unittest.TestCase):
         self.assertTrue(torch.allclose(tokens[:, g_start:env_start], expected))
         self.assertIsNone(model.g_embed)
 
-    def test_feature_affine_receives_gradients_through_the_yield_model(self):
+    def test_shared_feature_affine_starts_identical_to_shared(self):
         import torch
         from models.model import FullTransformer
 
-        torch.manual_seed(0)
-        model = FullTransformer(self._config(snp_tokenizer="feature_affine"))
-        loss = model(self._inputs()).square().sum()
-        loss.backward()
-        for parameter in (model.g_feature_weight, model.g_feature_bias):
-            self.assertTrue(torch.isfinite(parameter.grad).all())
-            self.assertGreater(float(parameter.grad.abs().sum()), 0)
+        for mlp_type in ("dense", "moe"):
+            for calibration_mode in ("none", "env_affine"):
+                with self.subTest(mlp_type=mlp_type, calibration_mode=calibration_mode):
+                    torch.manual_seed(17)
+                    baseline = FullTransformer(self._config(calibration_mode=calibration_mode),
+                                               mlp_type=mlp_type).eval()
+                    torch.manual_seed(17)
+                    corrected = FullTransformer(self._config(snp_tokenizer="shared_feature_affine",
+                                                            calibration_mode=calibration_mode),
+                                                mlp_type=mlp_type).eval()
+                    state = corrected.state_dict()
+                    self.assertEqual(set(state) - set(baseline.state_dict()),
+                                     {"g_feature_weight", "g_feature_bias"})
+                    for name, value in baseline.state_dict().items():
+                        self.assertTrue(torch.equal(value, state[name]), name)
+                    self.assertEqual(int(torch.count_nonzero(corrected.g_feature_weight)), 0)
+                    self.assertEqual(int(torch.count_nonzero(corrected.g_feature_bias)), 0)
+                    with torch.no_grad():
+                        expected = baseline(self._inputs())
+                        actual = corrected(self._inputs())
+                    if isinstance(expected, dict):
+                        for key in expected:
+                            self.assertTrue(torch.equal(expected[key], actual[key]), key)
+                    else:
+                        self.assertTrue(torch.equal(expected, actual))
 
-    def test_feature_affine_rejects_incompatible_inputs(self):
+    def test_shared_feature_affine_keeps_genotype_states_and_adds_locus_terms(self):
+        import torch
         from models.model import FullTransformer
 
-        for kwargs in ({"g_input_type": "grm"}, {"use_dual_channel": True}):
-            with self.subTest(**kwargs), self.assertRaises(ValueError):
-                FullTransformer(self._config(snp_tokenizer="feature_affine", **kwargs))
-        model = FullTransformer(self._config(snp_tokenizer="feature_affine"))
+        model = FullTransformer(self._config(snp_tokenizer="shared_feature_affine"))
+        with torch.no_grad():
+            model.g_embed.weight[0].zero_()
+            model.g_embed.weight[1].fill_(2)
+            model.g_embed.weight[2].fill_(-1)
+            model.g_feature_weight.copy_(torch.arange(24).reshape(3, 8) / 10)
+            model.g_feature_bias.fill_(0.25)
         inputs = self._inputs()
-        inputs["g_data"] = inputs["g_data"][:, :2]
-        with self.assertRaisesRegex(ValueError, "Expected 3 SNPs"):
-            model(inputs)
+        tokens, env_start, g_start, _ = model._build_tokens(inputs)
+        expected = (model.g_embed(inputs["g_data"])
+                    + (inputs["g_data"].float() - 1).unsqueeze(-1) * model.g_feature_weight
+                    + model.g_feature_bias + model.wpe.pe[:, g_start:env_start])
+        self.assertTrue(torch.allclose(tokens[:, g_start:env_start], expected))
+
+    def test_locus_tokenizers_receive_gradients_through_the_yield_model(self):
+        import torch
+        from models.model import FullTransformer
+
+        for tokenizer in ("feature_affine", "shared_feature_affine"):
+            with self.subTest(tokenizer=tokenizer):
+                torch.manual_seed(0)
+                model = FullTransformer(self._config(snp_tokenizer=tokenizer))
+                loss = model(self._inputs()).square().sum()
+                loss.backward()
+                parameters = [model.g_feature_weight, model.g_feature_bias]
+                if model.g_embed is not None:
+                    parameters.append(model.g_embed.weight)
+                for parameter in parameters:
+                    self.assertTrue(torch.isfinite(parameter.grad).all())
+                    self.assertGreater(float(parameter.grad.abs().sum().detach()), 0)
+
+    def test_locus_tokenizers_reject_incompatible_inputs(self):
+        from models.model import FullTransformer
+
+        for tokenizer in ("feature_affine", "shared_feature_affine"):
+            for kwargs in ({"g_input_type": "grm"}, {"use_dual_channel": True}):
+                with self.subTest(tokenizer=tokenizer, **kwargs), self.assertRaises(ValueError):
+                    FullTransformer(self._config(snp_tokenizer=tokenizer, **kwargs))
+            model = FullTransformer(self._config(snp_tokenizer=tokenizer))
+            inputs = self._inputs()
+            inputs["g_data"] = inputs["g_data"][:, :2]
+            with self.subTest(tokenizer=tokenizer), self.assertRaisesRegex(ValueError, "Expected 3 SNPs"):
+                model(inputs)
+
+    def test_cli_selects_and_names_the_locus_correction(self):
+        from utils.utils import make_run_name, parse_args
+
+        with patch.object(sys, "argv", ["train", "--full_transformer", "True",
+                                       "--snp_tokenizer", "shared_feature_affine"]):
+            args = parse_args()
+        self.assertEqual(args.snp_tokenizer, "shared_feature_affine")
+        self.assertIn("snpres", make_run_name(args).split("_")[0].split("+"))
 
     def test_eval_restores_tokenizer_from_checkpoint_and_defaults_old_checkpoints_to_shared(self):
         import torch
@@ -393,9 +456,13 @@ class SnpTokenizerTests(unittest.TestCase):
 
         with patch.object(sys, "argv", ["eval", "--snp_tokenizer", "feature_affine"]):
             args = parse_args()
-        for tokenizer in ("shared", "feature_affine"):
+        for tokenizer in ("shared", "feature_affine", "shared_feature_affine"):
             with self.subTest(tokenizer=tokenizer), tempfile.TemporaryDirectory() as tmp:
                 model = FullTransformer(self._config(snp_tokenizer=tokenizer)).eval()
+                if tokenizer == "shared_feature_affine":
+                    with torch.no_grad():
+                        model.g_feature_weight.fill_(0.2)
+                        model.g_feature_bias.normal_(std=0.05)
                 config = {"block_size": 3, "n_env_fts": 2, "n_embd": 8, "n_head": 2,
                           "gxe_layers": 1, "full_transformer": True, "full_tf_mlp_type": "dense"}
                 if tokenizer != "shared":
