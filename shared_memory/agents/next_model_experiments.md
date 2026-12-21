@@ -334,7 +334,7 @@ that an architecture will attain 0.458 on this dataset.
 - Kusmec, Negus and Yu (G3 2026), [Critical evaluation of feed-forward neural networks for genomic prediction](https://pubmed.ncbi.nlm.nih.gov/41442545/): maize-specific evidence against assuming generic network complexity or SNP PCA improves genomic prediction.
 - Fernandes et al. (TAG 2024), [Combining genetic and environmental data for maize grain yield prediction](https://link.springer.com/article/10.1007/s00122-024-04687-w): engineered environmental inputs can help G2F prediction; their tested model is LightGBM, so using the representation in a neural model is a proposed transfer of the idea.
 
-## 2026-12-21 - Feature-specific SNP tokenizer [PRE-REGISTERED]
+## 2026-12-21 - Feature-specific SNP tokenizer [RUNNING]
 
 The user selected this experiment after the literature review. Branch `snp-tokenizer` adds
 `SNP_TOKENIZER=feature_affine` to the existing FullTransformer. Each locus j gets its own
@@ -384,3 +384,17 @@ checkpoint means and descriptive maxima have separate explicit names. The six co
 main runs from jobs 6208637 and 6208638 were backfilled from their 96 saved checkpoint
 metric CSVs; no re-evaluation or training is needed. The backfill plan and receipt are under
 `data/results/checkpoint_selection_2024/next_model_20261221/wandb_field_backfill_*.json`.
+
+**Runs.** Implementation commit **1668f0c**. GPU smoke **6210705** (`debug.slurm`, one node,
+five epochs, fixed checkpoints 2 and 4, evaluation of checkpoint 4); W&B run
+[obgnh1wt](https://wandb.ai/jail-ai/gxe-transformer/runs/obgnh1wt).
+Main job **6210745** (`selection_free.slurm`, four extended nodes, seeds 1-3, 401 epochs),
+submitted with `afterok:6210705`. Explicit overrides: SNP_TOKENIZER=feature_affine,
+GBS=8192, LR=1e-4, MIN_EPOCHS=401, CHECKPOINT_EPOCHS=25..400 every 25, no auxiliary traits.
+Main log: `logs/snp-affine-main-6210745.out`. After completion:
+
+    python scripts/average_checkpoints.py --job 6210745 --control-job 6156679 --seeds 1 2 3
+
+The W&B backfill was verified remotely: all six runs remain finished, each has all sixteen
+checkpoint epochs under the historical fields, and each final scalar summary agrees with its
+saved epoch-400 metrics.
