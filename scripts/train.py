@@ -35,6 +35,8 @@ from utils.utils import *
 from utils.utils import EnvStratifiedSampler, str2bool
 from utils.backtest import order_outer_predictions
 from utils.scoring import prediction_metrics
+from utils.diagnostics import fixed_panel, diagnostic_metrics, collect_panel_predictions
+from utils.provenance import git_state, write_json, sha256_file
 import pandas as pd
 
 load_dotenv()
@@ -179,6 +181,11 @@ def main():
     # stopping fires, best_leo.pt stays at the epoch the recipe would have kept, and training
     # continues until MIN_EPOCHS so the fixed-epoch checkpoints exist for every run.
     checkpoint_epochs = {int(e) for e in str(os.getenv("CHECKPOINT_EPOCHS", "")).replace(",", " ").split()}
+    diagnostics_interval = int(os.getenv("DIAGNOSTICS_INTERVAL", "0"))
+    diagnostics_hybrids = int(os.getenv("DIAGNOSTICS_HYBRIDS_PER_ENV", "64"))
+    diagnostics_seed = int(os.getenv("DIAGNOSTICS_SEED", "0"))
+    if diagnostics_interval < 0 or diagnostics_hybrids < 1:
+        raise ValueError("DIAGNOSTICS_INTERVAL must be nonnegative and DIAGNOSTICS_HYBRIDS_PER_ENV positive")
     min_epochs = _get_arg_or_env("min_epochs", "MIN_EPOCHS", 0, int)
     if val_scheme == "same_tester_novel_cross":
         val_scheme = "proxy_same_tester"
@@ -331,6 +338,13 @@ def main():
         print(f"[INFO] Val samples: {len(val_ds):,}, Val envs: {val_ds.env_id_tensor.unique().numel()}")
     if is_main(rank) and val_scheme == "proxy_same_tester":
         print(f"[INFO] Val samples: {len(val_ds):,}, Val envs: {val_ds.env_id_tensor.unique().numel()}")
+
+    diagnostic_panels = {}
+    if diagnostics_interval:
+        diagnostic_panels = {
+            "train": (train_ds, fixed_panel(train_ds.meta, diagnostics_hybrids, diagnostics_seed)),
+            "validation": (val_ds, fixed_panel(val_ds.meta, diagnostics_hybrids, diagnostics_seed)),
+        }
 
     train_sampler = DistributedSampler(train_ds, shuffle=True)
     val_sampler = DistributedSampler(val_ds, shuffle=False)
@@ -615,6 +629,33 @@ def main():
         run.define_metric("val_loss", step_metric="epoch")
         run.define_metric("train_loss_epoch/env_avg_pearson", step_metric="epoch")
         run.define_metric("val_loss/env_avg_pearson", step_metric="epoch")
+        if diagnostics_interval:
+            run.define_metric("diagnostics/*", step_metric="epoch")
+            diagnostic_dir = run_ckpt_dir / "diagnostics"
+            diagnostic_dir.mkdir()
+            manifest = {
+                "git": git_state(), "panel_seed": diagnostics_seed,
+                "hybrids_per_env": diagnostics_hybrids, "interval": diagnostics_interval,
+                "role": "fixed-panel diagnostics only; never checkpoint selection",
+                "bootstrap": "1000 environment resamples, seed 0; no seed or model-selection uncertainty",
+                "panels": {},
+            }
+            training_pairs = set(zip(train_ds.meta["Env"], train_ds.meta["Hybrid"]))
+            for name, (_, panel) in diagnostic_panels.items():
+                path = diagnostic_dir / f"{name}_rows.csv"
+                panel.to_csv(path, index=False)
+                overlap = np.mean([(e, h) in training_pairs for e, h in zip(panel.Env, panel.Hybrid)])
+                manifest["panels"][name] = {
+                    "rows": len(panel), "pairs": len(panel.drop_duplicates(["Env", "Hybrid"])),
+                    "environments": panel.Env.nunique(), "training_pair_overlap_fraction": float(overlap),
+                    "role": "in_sample" if overlap == 1 else "held_out_pairs" if overlap == 0 else "mixed_overlap",
+                    "path": str(path), "sha256": sha256_file(path),
+                }
+            write_json(diagnostic_dir / "manifest.json", manifest)
+            run.config.update({"diagnostics_interval": diagnostics_interval,
+                               "diagnostics_hybrids_per_env": diagnostics_hybrids,
+                               "diagnostics_seed": diagnostics_seed,
+                               "diagnostics_panel_roles": manifest["panels"]})
 
         # loss tracking
         wandb.config.update({"loss": args.loss,
@@ -1317,6 +1358,30 @@ def main():
             if epoch_num in checkpoint_epochs:
                 torch.save(_build_checkpoint(epoch_num, val_loss_value, val_env_pcc),
                            run_ckpt_dir / f"epoch_{epoch_num:04d}.pt")
+
+        if diagnostics_interval and (epoch_num % diagnostics_interval == 0 or epoch_num in checkpoint_epochs):
+            diagnostic_log = {"epoch": epoch_num}
+            for name, (dataset, panel) in diagnostic_panels.items():
+                frame = collect_panel_predictions(model, dataset, panel,
+                                                  batch_size=args.batch_size, device=device)
+                if is_main(rank):
+                    frame.to_csv(diagnostic_dir / f"epoch_{epoch_num:04d}_{name}_predictions.csv.gz", index=False)
+                    for head, column in (("total", "Pred"), ("rank", "RankPred")):
+                        scored = frame.assign(Pred=frame[column])
+                        scores, env_scores = diagnostic_metrics(scored, train_ds.meta, rank_only=head == "rank")
+                        stem = diagnostic_dir / f"epoch_{epoch_num:04d}_{name}_{head}"
+                        scores.to_csv(f"{stem}_scores.csv", index=False)
+                        env_scores.to_csv(f"{stem}_per_env.csv", index=False)
+                        for row in scores.to_dict("records"):
+                            subset = row.pop("subset")
+                            diagnostic_log.update({
+                                f"diagnostics/{name}/{head}/{subset}/{key}": value
+                                for key, value in row.items() if np.isfinite(value)
+                            })
+                    print(f"[DIAGNOSTICS] epoch={epoch_num} panel={name} rows={len(frame)} "
+                          f"total_env_pcc={diagnostic_log[f'diagnostics/{name}/total/all/env_pcc']:.5f}", flush=True)
+            if is_main(rank):
+                wandb.log(diagnostic_log)
 
         # create a stop flag so all ranks stop training
         stop_flag = torch.tensor([0], device=device)

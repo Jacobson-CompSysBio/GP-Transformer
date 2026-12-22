@@ -155,6 +155,27 @@ sbatch train.slurm
 
 Edit the environment variables at the top of `train.slurm` to configure the model and hyperparameters. Training logs, checkpoints, and evaluation results are saved to `logs/`, `checkpoints/`, and `data/results/` respectively. Metrics are tracked via [Weights & Biases](https://wandb.ai/).
 
+`DIAGNOSTICS_INTERVAL=25` enables fixed-panel diagnostics in `scripts/train.py`;
+`selection_free.slurm` enables them by default. `DIAGNOSTICS_HYBRIDS_PER_ENV=64`
+and `DIAGNOSTICS_SEED=0` select pairs without labels, retaining every plot
+replicate of each selected pair. The panel is independent of the training seed
+and sampler. Panels can differ when the actual training/validation partitions
+differ; the saved row manifests and hashes identify each panel exactly.
+`checkpoints/<run>/diagnostics/` contains those manifests, predictions, shared
+PCC/MSE scores and environment-level bootstrap SDs, plus within/between-tester
+PCC contributions and family-centered PCC. W&B logs these under `diagnostics/`.
+Overlap with the actual training pairs is explicit: with `FULL_DATA=True`, the
+LEO panel is in-sample. Rank-head MSE is omitted. Collection preserves the
+PyTorch RNG and uses unpadded distributed shards; these diagnostics do not
+feed the loss, stopping rule, or checkpoint selection. They measure fitting and
+failure modes, and are not a validated predictor of future-year accuracy.
+
+`scripts/score_predictions.py --diagnostics` applies the same family and genetic
+novelty measurements to saved predictions, writing `diagnostic_scores.csv` and
+`diagnostic_per_env.csv`. Each source file is scored separately; checkpoint
+files are not silently averaged into an ensemble. This path reads 2024 labels
+and must be reported as retrospective development when used to guide choices.
+
 ### Key Environment Variables
 
 ```bash

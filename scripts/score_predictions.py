@@ -19,7 +19,8 @@ Observed yields always come from y_test.csv; a file carrying its own yields must
 agree with them. --rank-only marks models whose predictions are not on the yield
 scale (z-score blends, scaled transformer outputs): their MSE is left blank.
 
-This reads the 2024 labels. It is the reporting step: never use it to choose models.
+This reads the 2024 labels. Any choices guided by these outputs are retrospective
+development decisions, and must be disclosed as such.
 """
 
 from __future__ import annotations
@@ -36,12 +37,14 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from utils.provenance import file_record, git_state, invocation, utc_now, write_json  # noqa: E402
+from utils.diagnostics import diagnostic_metrics  # noqa: E402
 from utils.scoring import (  # noqa: E402
     UNDEFINED_POLICIES,
     ModelRuns,
     align_predictions,
     build_truth,
     paired_difference,
+    read_id_env,
     summarize_model,
 )
 
@@ -121,7 +124,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--level", type=float, default=0.95)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--output-dir", required=True)
+    parser.add_argument("--diagnostics", action="store_true",
+                        help="Also report per-file family decomposition and genetic-novelty diagnostics.")
     args = parser.parse_args(argv)
+    if args.diagnostics and args.undefined != "zero":
+        parser.error("--diagnostics requires --undefined zero for consistent environment coverage")
 
     data = Path(args.data_dir)
     truth = build_truth(data / "X_test.csv", data / "y_test.csv", train_x_path=data / "X_train.csv")
@@ -151,11 +158,23 @@ def main(argv: list[str] | None = None) -> int:
     pd.concat(per_env, ignore_index=True).to_csv(out / "per_env.csv", index=False)
     if paired:
         pd.DataFrame(paired).to_csv(out / "paired.csv", index=False)
+    if args.diagnostics:
+        train_meta = read_id_env(data / "X_train.csv")
+        diagnostic_scores, diagnostic_envs = [], []
+        for model in models:
+            for source, frame in zip(model.sources, model.runs):
+                summary, detail = diagnostic_metrics(frame, train_meta, rank_only=model.rank_only,
+                                                     n_boot=args.n_boot)
+                diagnostic_scores.append(summary.assign(model=model.name, source=source))
+                diagnostic_envs.append(detail.assign(model=model.name, source=source))
+        pd.concat(diagnostic_scores, ignore_index=True).to_csv(out / "diagnostic_scores.csv", index=False)
+        pd.concat(diagnostic_envs, ignore_index=True).to_csv(out / "diagnostic_per_env.csv", index=False)
     write_json(out / "manifest.json", {
         "created_utc": utc_now(),
         "git": git_state(),
         "invocation": invocation(),
-        "settings": {**common, "subsets": list(masks)},
+        "settings": {**common, "subsets": list(masks), "diagnostics": args.diagnostics},
+        "diagnostics_source": file_record(REPO_ROOT / "utils" / "diagnostics.py") if args.diagnostics else None,
         "truth": {
             "x_test": file_record(data / "X_test.csv"),
             "y_test": file_record(data / "y_test.csv"),

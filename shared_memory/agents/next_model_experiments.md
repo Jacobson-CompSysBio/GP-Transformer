@@ -672,3 +672,207 @@ Logs: `logs/locus-correction-smoke-6213006.out` and `.err`; validation receipt:
 and interoperability, not a multi-seed ranking gain. The user requested
 implementation alongside the existing seed-3 run; a full multi-seed correction
 campaign has not been submitted.
+
+## 2026-12-21 - Shared embedding plus locus correction, full three-seed run [ITERATE: awaiting results]
+
+The user authorized full training of `shared_feature_affine`, seeds 1-3. The
+training source is commit **755b19b**, with the same model/training code as the
+successful GPU smoke at **5c3b381**. Submit the existing `selection_free.slurm`
+with `CELLS="1 2 3"`, `SNP_TOKENIZER=shared_feature_affine`, GBS 8192, LR 1e-4,
+401 epochs and fixed checkpoints 25-400 every 25 epochs, on four extended nodes.
+Auxiliary traits remain disabled. This changes only the SNP representation
+relative to control 6156679: shared genotype-state embeddings plus zero-initialized
+locus dosage/bias corrections. The earlier smoke and compatibility checks apply;
+no model, data, loss or training code was changed for this submission.
+
+**Read fixed before this run.** Reuse the registered equal-weight average of
+within-environment z-scored predictions across all sixteen checkpoints and all
+three seeds. Compare standalone with control 6156679 seeds 1-3, and incremental
+all-row 2024 macro env-PCC with the original five-plus-five control/Wide & Deep
+incumbent (0.4209847891). Reuse global candidate weights {0, 0.1, 0.25, 0.5}:
+KEEP as an ensemble component requires at least +0.003 and a positive 95%
+environment x seed bootstrap interval. If no positive weight improves and the
+standalone candidate loses, CUT; otherwise ITERATE. Report new/known-hybrid
+diagnostics, seed SD and 10,000 environment x independently resampled recipe-seed
+bootstrap draws. Check raw epoch-400 env-MSE descriptively; normalized rank
+ensembles do not establish calibration. The family-mean-preserving, residual-SD
+matched blend at candidate weight 0.25 is a separate exploratory comparison,
+specified now after inspecting the earlier tokenizer experiment; do not treat
+it as an untouched confirmatory test or extend the weight search silently.
+
+**Evaluation limits.** This run is explicitly 2024 development work. It supplies
+no untouched generalization result. `FULL_DATA=True` trains on the LEO monitor
+environments, so logged `val_loss/*` is in-sample, and should not be described as
+held-out validation. Fixed checkpoint averaging avoids selecting an epoch from
+that monitor; it does not remove adaptive recipe selection on 2024. Historical
+forward-year comparisons and a genuinely unexamined final dataset are distinct
+requirements for a generalization claim. No extra historical or model-search
+jobs are authorized by this launch record.
+
+**Submission.** Job **6214022**, `snpres-main`, submitted at **20:53:26 EST**
+on 2026-12-21 through the existing `selection_free.slurm`, with the settings
+above and inherited auxiliary-trait/W&B-run overrides explicitly removed.
+Initial state: **PENDING (Priority)**. Submission receipt:
+`logs/shared_locus_three_seed_submission_6214022.json`; expected output:
+`logs/snpres-main-6214022.out` and `.err`. `bash -n selection_free.slurm`
+passed. The previous smoke already verified model gradients, checkpoint
+restoration and 2024 evaluation; no further source changes required retesting.
+
+### Training-monitor review and intended deployment, 2026-12-21
+
+The user specified the task as **ranking new hybrids in future environments with
+full-season weather available**. They identified a potentially untouched CBI
+poplar genotype/environment/phenotype dataset, but do not yet have access to it
+or its phenotype/experimental-design metadata. Treat it as a possible future
+external evaluation, not as a secured final test. No CBI phenotypes were read.
+A poplar study would test a separately fitted implementation of the method;
+it would not directly validate future-maize accuracy of the fitted maize model.
+
+The current full-data launcher puts the LEO monitor rows into training. Also,
+the epoch training metric is computed using
+`ceil(len(val_loader) / world_size)` batches per GPU from the current training
+sampler. For the recent 32-rank tokenizer run, 20,997 monitor rows imply three
+validation batches per rank and one training-monitor batch per rank: at most
+8,192 sampled training rows out of 143,050, with the sampled rows changing by
+epoch. The optimizer-step `train_loss` additionally includes regularizers and
+the time-varying contrastive/calibration weights; the printed epoch
+`train_loss` is the evaluated rank-loss component. These are distinct metrics.
+Neither sampled training loss nor the in-sample LEO monitor is an estimator of
+accuracy on a future year with new genotypes.
+
+The saved curves confirm that the original feature-affine tokenizer fits the
+training side better while losing 2024 accuracy. Across seeds 1-3, mean +/-
+seed SD at epochs 50 and 400:
+
+| metric | epoch 50 | epoch 400 |
+|---|---:|---:|
+| sampled training rank loss, lower is better | 0.67669 +/- 0.00730 | 0.62895 +/- 0.02589 |
+| in-sample LEO macro env-PCC | 0.36802 +/- 0.00397 | 0.41520 +/- 0.02092 |
+| 2024 checkpoint macro env-PCC | 0.40939 +/- 0.00325 | 0.36785 +/- 0.00462 |
+
+The last row is **mean seed checkpoint performance**, not the score of the
+registered checkpoint/seed prediction ensemble. Its epoch-400 minus epoch-50
+change is **-0.04155 +/- 0.00783 bootstrap SD**, 95% interval
+**[-0.05757, -0.02702]**, using 10,000 paired environment x seed bootstrap
+draws, seed 0; seed draws are shared across epochs. This is a post-hoc
+checkpoint diagnostic, not an architecture comparison or a new epoch-selection
+rule. Epoch 100 already scores 0.38026, before calibration starts at epoch 150.
+The environmental contrastive term ramps between 50 and 100, but this timing
+does not establish causality or distinguish regularization effects from ordinary
+overfitting. Any loss ablation must be a separate controlled experiment.
+
+Outputs: `data/results/checkpoint_selection_2024/next_model_20261221/`
+`training_monitor_review/` contains the 96 matched checkpoint observations,
+mean/SD summary, bootstrap diagnostic and limitations manifest. No training
+loop was altered during this review.
+
+**Recommended process.** Separate fixed-sample, shared-scorer training diagnostics
+from genuinely held-out forward-year/new-hybrid evaluation. Reuse the historical
+2018/2020/2022 panel as development/transfer evidence, reporting between-year
+variation and novelty relative to each fold's training years. Judge a proposed
+monitor across recipe changes as well as across epochs; serial checkpoint
+correlation alone does not demonstrate a useful model-selection proxy. Fit any
+checkpoint, ensemble or hyperparameter rule inside the training side of an
+outer evaluation, and report prior adaptive use of historical folds too. Do not
+choose validation splits merely to maximize their agreement with already-used
+2024 labels. All 2024-driven model/weight choices remain retrospective even
+after adding seeds or bootstrap intervals. Reserve genuinely unexamined final
+labels before any future external study's model-selection process.
+
+## 2026-12-21 - Fixed training diagnostics [KEEP instrumentation; forecasting unvalidated]
+
+The user requested work on reliable training diagnostics and strategies not
+already tried. The experiment inventory in `cv00_cohort_experiments.md` rules
+out presenting LEO, LYGO/parent/cohort holdouts, known-tester folds, importance
+weighting, leave-one-cohort checkpoint selection, or environmental-contrastive
+loss removal as new ideas. PCGrad and gradient-conflict logging also already
+exist on branch `pcgrad`. Label-free checkpoint drift/reference agreement was
+examined in `diagnose_split_init.py` on cv00-cohort. The work here adds stable
+measurement and longitudinal capability decomposition, not another claimed
+2024-like selector.
+
+**Protect the active experiment.** Pending job 6214022 was held, then replaced
+by **6214071**, with identical settings and a detached source snapshot pinned
+to **755b19b**, at
+`/lustre/orion/syb111/proj-shared/Personal/krusepi/runtime/gxe-snpres-20261221-755b19b`.
+Job 6214022 was canceled before any training. Runtime data/log/checkpoint/W&B
+paths link to the existing project directories. The new training diagnostics
+are developed on branch **training-diagnostics**, and cannot alter that full
+three-seed job. Updated receipts are in
+`logs/shared_locus_three_seed_submission_6214022.json` and
+`logs/shared_locus_three_seed_submission_6214071.json`.
+
+**Implemented.** `utils/diagnostics.py` selects up to 64 hybrid/environment
+pairs per environment with an independent, fixed seed (default 0), without
+using labels, retaining all physical plot replicates of each chosen pair.
+It records exact physical rows and hashes. Unpadded DDP shards collect each
+row exactly once; collection preserves PyTorch RNG, module modes and gradients.
+Both prediction heads use the shared pair-averaging scorer, undefined
+environments count as zero with counts reported, and rank-head MSE is omitted.
+Actual training-pair overlap and genetic novelty are explicit. In full-data
+training, both train and LEO panels are marked in-sample.
+
+Beyond all/new/known-hybrid and new-parent/tester diagnostics, scores decompose
+each environment's PCC numerator into within-tester and between-tester
+contributions, normalized by the original total prediction/actual SD product.
+These contributions sum exactly to the ordinary PCC. Family-centered PCC is
+also reported to measure within-family ranking separately. Centering observed
+labels is only part of the metric, never a prediction rule. Bootstrap SD uses
+1,000 environment resamples (seed 0), conditional on that single run/panel.
+It does not account for training seeds or model selection.
+
+`scripts/train.py` enables the panels with `DIAGNOSTICS_INTERVAL`; zero keeps
+them off. `selection_free.slurm` defaults to 25 and evaluates on the fixed
+checkpoint epochs too. CSVs under `checkpoints/<run>/diagnostics/` hold panel
+manifests, raw predictions, summary scores and per-environment components.
+W&B keys begin `diagnostics/`. No diagnostic feeds a loss, early stopping or
+checkpoint selection. `scripts/score_predictions.py --diagnostics` also scores
+saved prediction files, separately per source, with the same measurements.
+
+**Verification.** With ROCm loaded, the test baseline was **51 passes and two
+pre-existing failures**; afterward it is **55 passes and the same two failures**
+(`test_decomposition_loader_never_cartesian_expands_replicates` and
+`test_proxy_same_tester_can_be_disjoint_from_leo_envs`). New tests cover
+label/order-independent selection with replicate retention, known-family
+shortcuts with reversed within-family rankings, exact covariance decomposition,
+novelty/overlap and undefined cases, and an unchanged next optimizer update
+after collection (RNG, modes and gradients preserved). Logs:
+`logs/training_diagnostics_tests_before_rocm.log` and
+`logs/training_diagnostics_tests_after_verified.log`.
+
+GPU smoke **6214121 COMPLETED, exit 0, in 5m11s**, one node/eight ranks, three
+epochs, shared-feature-affine model, with a shortened calibration schedule for
+functional coverage and W&B offline. It saved checkpoints 1/2 and successfully
+reloaded/evaluated checkpoint 2. Fixed panels contain **3,136 train plot rows
+(1,904 pairs)** and **467 LEO plot rows (280 pairs)** at all three epochs.
+All row orders are identical across epochs, predictions finite, roles explicitly
+in-sample, both heads agree with the shared scorer after CSV roundtrip within
+5e-9, component sums hold within 1e-12 and rank MSE is blank. Receipt:
+`logs/training_diagnostics_smoke_validation.json`. This is functional evidence,
+not a three-seed performance claim or proof of predictive diagnostic value.
+
+**Retrospective first use.** Applied the shared diagnostic scorer to 96 existing
+prediction files (control and feature-affine tokenizer, three seeds each,
+sixteen epochs), without new training or a new checkpoint choice. Results:
+`data/results/checkpoint_selection_2024/next_model_20261221/diagnostic_decomposition/`.
+The tokenizer's epoch-400 minus epoch-50 mean-seed PCC change is
+**-0.04155 +/- 0.00783 bootstrap SD**, with the between-tester contribution
+changing **-0.03509 +/- 0.00882**, 95% interval **[-0.05347, -0.01908]**.
+The within-tester contribution changes -0.00645 +/- 0.00446, interval
+[-0.01442, +0.00322]. Family-centered PCC falls 0.30758 -> 0.28140, difference
+**-0.02617 +/- 0.00657**, interval **[-0.03919, -0.01311]**. These are distinct
+metrics: the within component is affected by variance allocation as well as
+residual ranking. Their paired bootstrap uses 10,000 environment x seed draws,
+seed 0, sharing seed draws across epochs. It describes where correlation is
+lost; it does not identify a causal training mechanism or validate a forecast.
+
+**Next unvalidated strategies.** A direct interaction diagnostic on observed
+two-genotype/two-environment rectangles would cancel additive genotype and
+environment main effects via a difference of differences. Use additive and
+planted-interaction controls, account for dependence among shared rectangles,
+and never use unsupported environment substitutions as if they were accuracy
+measurements. A training-only memorization/learning control can separately test
+whether the model/optimizer learns an attainable target on a fixed small panel.
+These are proposed diagnostics, not launched training campaigns. Predictive
+usefulness of any new monitor must be evaluated across recipe changes and
+historical years, beyond correlation among serial checkpoints.

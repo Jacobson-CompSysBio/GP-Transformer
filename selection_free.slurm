@@ -67,6 +67,10 @@ export USE_PARENT_EMBEDDINGS=False USE_DUAL_CHANNEL=False
 export FULL_DATA=True
 export NUM_EPOCHS="${NUM_EPOCHS:-401}" MIN_EPOCHS="${MIN_EPOCHS:-401}"
 export CHECKPOINT_EPOCHS="${CHECKPOINT_EPOCHS:-25 50 75 100 125 150 175 200 225 250 275 300 325 350 375 400}"
+# Fixed pairs, all plot replicates, shared scorer; observation only, never an epoch selector.
+export DIAGNOSTICS_INTERVAL="${DIAGNOSTICS_INTERVAL:-25}"
+export DIAGNOSTICS_HYBRIDS_PER_ENV="${DIAGNOSTICS_HYBRIDS_PER_ENV:-64}"
+export DIAGNOSTICS_SEED="${DIAGNOSTICS_SEED:-0}"
 export BACKTEST_ASSIGNMENTS_PATH="${BACKTEST_ASSIGNMENTS_PATH:-data/results/forward_panel_cv/v1/assignments.csv.gz}"
 
 CELLS="${CELLS:?set CELLS, e.g. CELLS=\"1 2 3\" or CELLS=\"1:fwd_2018\"}"

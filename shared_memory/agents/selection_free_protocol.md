@@ -1,5 +1,14 @@
 # Selection-free training and year-ahead folds (2026-12-18)
 
+**Scope update, 2026-12-21:** The current AGENTS.md explicitly permits 2024-guided
+development and requires reporting it as retrospective. The historical-first
+selection policy described below is the earlier protocol, not a claim that the
+subsequent work avoided 2024-based selection. The neural ensemble, tokenizer and
+family-preserving blend decisions in `next_model_experiments.md` used 2024.
+Fixed checkpoint averaging removes epoch selection within a run; it does not
+remove recipe/ensemble selection bias. A final generalization claim requires
+separate, genuinely unexamined evaluation labels and a frozen evaluation rule.
+
 AGENTS.md names the bottleneck: neither LEO nor LYGO validation tracks 2024, so checkpoints and
 recipes picked on them are picked on noise. This note describes what replaces checkpoint
 selection, the validation that replaces LEO for comparing recipes, and what both have shown so far.
