@@ -1553,3 +1553,75 @@ The debug QoS permits only one submitted job per user, so smoke jobs run
 sequentially. ListNet smoke **6217399** is next; pair Huber follows it. Each full
 objective job may start after its own smoke passes, while the other independent
 smokes continue. All full runs will use the same immutable source snapshot.
+
+### All maize smokes verified; nine full fits submitted [ITERATE: awaiting 2024 results]
+
+All three one-node/eight-rank maize smokes completed successfully and passed
+saved-config, finite-state, checkpoint reload, canonical prediction-row,
+training-scale, sampler and raw-calibration checks:
+
+| objective | smoke job | elapsed | maximum rank/total env-PCC difference |
+|---|---:|---:|---:|
+| soft pairwise | 6217343 | 7m27s | 5.68e-8 |
+| ListNet | 6217399 | 7m53s | 3.99e-8 |
+| pair Huber | 6217439 | 7m19s | 1.84e-8 |
+
+All use the independently checked training-only SD **3.1289295679943896** and
+show calibration-head updates. Individual receipts are
+`logs/objectives_2024_smoke_<job>_validation.json`.
+
+**Use fixed panels to check optimization.** The immutable 24,345-row training
+panel covers all 238 training environments. Its primary rank-objective values
+at epochs 0 -> 2 decrease for every candidate: soft pairwise
+**0.692961 -> 0.691239**, ListNet **4.589481 -> 4.585266**, pair Huber
+**0.345956 -> 0.339550**. Pair Huber's ordinary changing-sample epoch monitor
+instead reads 0.34931 -> 0.35313. Preserve that apparent increase in the record;
+do not interpret it as failure to optimize or extend the smoke budget to force
+it down. Validation uses the same identifier-frozen training panel for all
+three objectives, not metric selection from 2024. Full row/label identity across
+epochs is checked in `logs/objectives_2024_fixed_panel_loss_verification.csv`.
+No smoke budget, loss temperature or production checkpoint rule was changed.
+
+**Source isolation.** Implementation commit **a9b29c9**, on
+`alternative-objectives`, is checked out detached in
+`/lustre/orion/syb111/proj-shared/Personal/krusepi/runtime/gxe-objectives-20261222-a9b29c9`.
+All full jobs run from that clean source snapshot, with shared canonical data,
+checkpoint, log and W&B directories. Module resolution for loss, dataset and
+model points inside the snapshot; no inherited PYTHONPATH redirects imports.
+Subsequent source edits in the development checkout cannot change these jobs.
+This is a runtime source copy, not a separate development worktree.
+
+| objective | full job | seeds | registered output directory suffix |
+|---|---:|---|---|
+| soft pairwise | **6217422** | 1, 2, 3 | `envpairsoft_j6217422` |
+| ListNet | **6217448** | 1, 2, 3 | `envlistnet_j6217448` |
+| pair Huber | **6217504** | 1, 2, 3 | `envpairhuber_j6217504` |
+
+Each full allocation is four nodes/32 ranks, normal QoS in **extended**, with
+an **8-hour walltime reservation**. This retains margin over the preceding
+approximately five-hour three-seed campaign; optimizer/epoch budgets remain
+exactly as registered. Site submission policy limits standard **batch** jobs
+to **120 minutes**, despite the larger native partition MaxTime displayed by
+`sinfo`; full three-seed jobs therefore belong in extended. Do not move long
+jobs into batch using `scontrol` to bypass the site submission validator.
+The debug QoS also permits only one submitted job per user. These are scheduling
+constraints, not reasons to shorten or select training runs based on 2024.
+
+All three full jobs were **PENDING (Priority)** at final submission review.
+Slurm estimated soft pairwise at **2026-12-23 23:48 EST** and ListNet/pair Huber
+at **2026-12-24 02:18 EST**; these are scheduler estimates and can move with
+backfill. The full 2024 objective results do not yet exist. The three-epoch smoke
+scores are functional evidence and must not be presented as campaign outcomes.
+
+**Automatic results and next read.** Once allocated, each job trains/evaluates
+all three seeds and sixteen registered checkpoints, then runs the seed-inclusive
+checkpoint/ensemble analysis automatically. Results will be under
+`data/results/checkpoint_selection_2024/objectives_20261222/<suffix>/` from the
+table above. Read `ensemble_env_seed_scores.csv` and
+`ensemble_env_seed_paired.csv` for the primary all/new/known ranking comparison,
+`raw_epoch400_scores.csv` for the separate raw-yield calibration check, and
+`ensemble_bootstrap_manifest.json` for the registered disposition and limits.
+The original `scores.csv` conditions on the fixed trained ensemble and should
+not replace the seed-inclusive uncertainty. No rank-normalized ensemble gets
+a yield-scale MSE claim. Submission/settings/source receipts:
+`logs/objectives_2024_campaign.json` and `logs/objectives_2024_smoke_submissions.json`.
