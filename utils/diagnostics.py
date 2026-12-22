@@ -4,9 +4,204 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+from itertools import combinations
 
 from utils.data_integrity import split_hybrid_parents
 from utils.scoring import prediction_metrics, safe_pcc, scoring_pairs
+
+
+RECTANGLE_KEYS = ["EnvA", "EnvB", "HybridA", "HybridB"]
+
+
+def interaction_design(meta, *, max_env_pairs=64, hybrids_per_pair=12, seed=0):
+    """Freeze complete observed rectangles using identifiers alone, never values."""
+    if max_env_pairs < 1 or hybrids_per_pair < 2:
+        raise ValueError("interaction design needs positive env pairs and at least two hybrids")
+    if meta[["Env", "Hybrid"]].isna().any().any():
+        raise ValueError("interaction keys must be present")
+    groups = {str(env): set(group.Hybrid.astype(str)) for env, group in meta.groupby("Env", sort=True)}
+    eligible = [(a, b) for a, b in combinations(sorted(groups), 2) if len(groups[a] & groups[b]) >= 2]
+    rng = np.random.default_rng(seed)
+    chosen = rng.choice(len(eligible), size=min(max_env_pairs, len(eligible)), replace=False)
+    rows = []
+    for i in sorted(chosen):
+        a, b = eligible[i]
+        common = sorted(groups[a] & groups[b])
+        hybrids = sorted(rng.choice(common, size=min(hybrids_per_pair, len(common)), replace=False))
+        rows.extend({"EnvA": a, "EnvB": b, "HybridA": g, "HybridB": h}
+                    for g, h in combinations(hybrids, 2))
+    design = pd.DataFrame(rows, columns=RECTANGLE_KEYS)
+    if not design.empty:
+        _, tester_a = split_hybrid_parents(design.HybridA)
+        _, tester_b = split_hybrid_parents(design.HybridB)
+        design["same_tester"] = tester_a == tester_b
+    else:
+        design["same_tester"] = pd.Series(dtype=bool)
+    return design
+
+
+def interaction_contrasts(frame, design, *, relative_tolerance=1e-6):
+    """Observed two-by-two differences, after averaging all plot replicates.
+
+    A nonzero raw contrast can arise from environment-specific scaling alone.
+    Crossover metrics therefore use the two original within-environment gaps.
+    The relative tolerance suppresses FP32 cancellation, and is fixed in advance.
+    """
+    if relative_tolerance < 0:
+        raise ValueError("relative_tolerance must be nonnegative")
+    if design.duplicated(RECTANGLE_KEYS).any():
+        raise ValueError("interaction design contains duplicate rectangles")
+    result = design.copy()
+    pairs = scoring_pairs(frame).set_index(["Env", "Hybrid"])
+    corners = []
+    for env, hybrid in [("EnvA", "HybridA"), ("EnvA", "HybridB"),
+                        ("EnvB", "HybridA"), ("EnvB", "HybridB")]:
+        key = pd.MultiIndex.from_arrays([design[env], design[hybrid]])
+        values = pairs.reindex(key)[["Actual", "Pred"]].to_numpy()
+        if not np.isfinite(values).all():
+            raise ValueError("an interaction rectangle is missing an observed corner")
+        corners.append(values)
+    for column, j in [("Actual", 0), ("Pred", 1)]:
+        values = np.stack([c[:, j] for c in corners], axis=1)
+        tolerance = relative_tolerance * np.maximum(np.max(np.abs(values), axis=1), 1.0)
+        gap_a, gap_b = values[:, 0] - values[:, 1], values[:, 2] - values[:, 3]
+        delta = gap_a - gap_b
+        result[f"{column}Contrast"] = np.where(np.abs(delta) <= tolerance, 0.0, delta)
+        result[f"{column}GapA"] = gap_a
+        result[f"{column}GapB"] = gap_b
+        result[f"{column}Crossover"] = (gap_a * gap_b < 0) & (np.abs(gap_a) > tolerance) & (np.abs(gap_b) > tolerance)
+        if column == "Actual":
+            result["CrossoverDefined"] = (np.abs(gap_a) > tolerance) & (np.abs(gap_b) > tolerance)
+    return result
+
+
+def interaction_collection_panel(meta, base_panel, design):
+    """Add every observed replicate needed by the design without altering the base panel."""
+    rows = meta.reset_index(drop=True).copy()
+    rows["dataset_index"] = np.arange(len(rows))
+    corners = pd.concat([
+        design[[env, hybrid]].rename(columns={env: "Env", hybrid: "Hybrid"})
+        for env, hybrid in [("EnvA", "HybridA"), ("EnvA", "HybridB"),
+                            ("EnvB", "HybridA"), ("EnvB", "HybridB")]
+    ]).drop_duplicates()
+    wanted = pd.MultiIndex.from_frame(corners)
+    keys = pd.MultiIndex.from_frame(rows[["Env", "Hybrid"]])
+    if not set(wanted) <= set(keys):
+        raise ValueError("interaction design contains unobserved corners")
+    keep = keys.isin(wanted) | rows.dataset_index.isin(base_panel.dataset_index).to_numpy()
+    return rows.loc[keep].sort_values(["Env", "Hybrid", "row_index"]).reset_index(drop=True)
+
+
+def summarize_interactions(contrasts, *, n_boot=1000, seed=0, rank_only=False):
+    """Environment-pair-balanced contrast scores, averaged over training seeds.
+
+    Contrasts are sign-symmetrized before correlation, so renaming hybrids or
+    environments cannot change a score by reversing arbitrary orientations.
+    Bootstrap independently resamples environment IDs, hybrid IDs and training
+    seeds. Each rectangle gets the product of its four endpoint multiplicities;
+    surviving hybrid-pair weights are normalized within each environment pair.
+    This is conditional diagnostic uncertainty, not an exact population interval
+    for nonlinear contrast statistics or an adjustment for model selection.
+    """
+    if contrasts.empty:
+        return {"status": "no_observed_rectangles", "n_rectangles": 0, "n_seeds": 0}
+    frame = contrasts.copy()
+    if "Seed" not in frame:
+        frame["Seed"] = 0
+    runs = [g.sort_values(RECTANGLE_KEYS).reset_index(drop=True) for _, g in frame.groupby("Seed", sort=True)]
+    reference = runs[0]
+    if reference.duplicated(RECTANGLE_KEYS).any():
+        raise ValueError("duplicate rectangles within a seed")
+    for run in runs[1:]:
+        if not run[RECTANGLE_KEYS].equals(reference[RECTANGLE_KEYS]) or not np.allclose(
+            run.ActualContrast, reference.ActualContrast, rtol=0, atol=1e-12
+        ) or not np.array_equal(run.ActualCrossover, reference.ActualCrossover) or not np.array_equal(
+            run.CrossoverDefined, reference.CrossoverDefined
+        ):
+            raise ValueError("seeds must have identical observed rectangles and labels")
+    a = reference.ActualContrast.to_numpy(dtype=float)
+    p = np.array([r.PredContrast for r in runs], dtype=float)
+    crossed = np.array([r.PredCrossover for r in runs], dtype=float)
+    truth_crossed = reference.ActualCrossover.to_numpy(dtype=float)
+    defined = reference.CrossoverDefined.to_numpy(dtype=float)
+    pair_ids, pair_names = pd.factorize(pd.MultiIndex.from_frame(reference[["EnvA", "EnvB"]]), sort=False)
+    starts = np.r_[0, np.flatnonzero(np.diff(pair_ids)) + 1]
+    counts = np.bincount(pair_ids)
+    envs = sorted(set(reference.EnvA) | set(reference.EnvB))
+    hybrids = sorted(set(reference.HybridA) | set(reference.HybridB))
+    ea = pd.Index(envs).get_indexer(reference.EnvA)
+    eb = pd.Index(envs).get_indexer(reference.EnvB)
+    ga = pd.Index(hybrids).get_indexer(reference.HybridA)
+    gb = pd.Index(hybrids).get_indexer(reference.HybridB)
+
+    def divide(x, y):
+        shape = np.broadcast_shapes(np.shape(x), np.shape(y))
+        return np.divide(x, y, out=np.full(shape, np.nan), where=np.asarray(y) > 0)
+
+    def statistics(w):
+        mass = w.sum(axis=1, keepdims=True)
+        va = np.maximum(divide(w @ (a * a)[:, None], mass), 0)
+        vp = np.maximum(divide(w @ (p * p).T, mass), 0)
+        cov = divide(w @ (p * a).T, mass)
+        den = np.sqrt(va * vp)
+        corr = np.divide(cov, den, out=np.zeros_like(cov), where=den > 1e-24)
+        corr[mass[:, 0] == 0] = np.nan
+        mse = divide(w @ ((p - a) ** 2).T, mass)
+        zero = divide(w @ (a * a)[:, None], mass)
+        tp = divide(w @ (crossed * truth_crossed * defined).T, (w @ (truth_crossed * defined))[:, None])
+        tn = divide(w @ ((1 - crossed) * (1 - truth_crossed) * defined).T,
+                    (w @ ((1 - truth_crossed) * defined))[:, None])
+        return {
+            "contrast_pcc": np.clip(corr, -1, 1),
+            "contrast_rmse": np.sqrt(mse) if not rank_only else np.full_like(mse, np.nan),
+            "zero_interaction_rmse": np.broadcast_to(np.sqrt(zero), corr.shape),
+            "contrast_skill": 1 - divide(mse, zero) if not rank_only else np.full_like(mse, np.nan),
+            "pred_contrast_rms": np.sqrt(divide(w @ (p * p).T, mass)),
+            "crossover_balanced_accuracy": (tp + tn) / 2,
+            "pred_crossover_fraction": divide(w @ (crossed * defined).T, (w @ defined)[:, None]),
+            "observed_crossover_fraction": np.broadcast_to(divide((w @ (truth_crossed * defined))[:, None],
+                                                                  (w @ defined)[:, None]), corr.shape),
+        }
+
+    def row_mean(values):
+        return divide(np.nansum(values, axis=1), np.isfinite(values).sum(axis=1))
+
+    point = statistics((1 / counts[pair_ids])[None, :])
+    result = {"status": "scored", "n_rectangles": len(reference), "n_env_pairs": len(pair_names),
+              "n_environments": len(envs), "n_hybrids": len(hybrids), "n_seeds": len(runs),
+              "n_nonzero_actual_contrasts": int(np.count_nonzero(a)), "rank_only": rank_only}
+    sufficient = len(reference) >= 6 and len(pair_names) >= 3 and len(envs) >= 3 and len(hybrids) >= 3
+    result["coverage_sufficient"] = sufficient
+    if not sufficient:
+        result["status"] = "insufficient_coverage"
+    for metric, values in point.items():
+        result[metric] = float(row_mean(values)[0])
+        finite = values[0, np.isfinite(values[0])]
+        result[f"{metric}_seed_sd"] = float(finite.std(ddof=1)) if len(finite) > 1 else np.nan
+    if not sufficient:
+        result["contrast_pcc"] = np.nan
+        n_boot = 0
+    rng = np.random.default_rng(seed)
+    samples = {key: [] for key in point}
+    for start in range(0, n_boot, 64):
+        batch = min(64, n_boot - start)
+        ew = rng.multinomial(len(envs), np.full(len(envs), 1 / len(envs)), size=batch)
+        gw = rng.multinomial(len(hybrids), np.full(len(hybrids), 1 / len(hybrids)), size=batch)
+        w = (gw[:, ga] * gw[:, gb]).astype(float)
+        totals = np.add.reduceat(w, starts, axis=1)
+        w = np.divide(w, totals[:, pair_ids], out=np.zeros_like(w), where=totals[:, pair_ids] > 0)
+        w *= ew[:, ea] * ew[:, eb]
+        seed_draws = rng.integers(0, len(runs), size=(batch, len(runs)))
+        for metric, values in statistics(w).items():
+            samples[metric].append(row_mean(np.take_along_axis(values, seed_draws, axis=1)))
+    for metric, blocks in samples.items():
+        values = np.concatenate(blocks) if blocks else np.array([])
+        values = values[np.isfinite(values)]
+        result[f"{metric}_bootstrap_draws"] = len(values)
+        result[f"{metric}_bootstrap_sd"] = float(values.std(ddof=1)) if len(values) > 1 else np.nan
+        result[f"{metric}_lo"] = float(np.quantile(values, .025)) if len(values) else np.nan
+        result[f"{metric}_hi"] = float(np.quantile(values, .975)) if len(values) else np.nan
+    return result
 
 
 def fixed_panel(meta: pd.DataFrame, hybrids_per_env: int = 64, seed: int = 0) -> pd.DataFrame:

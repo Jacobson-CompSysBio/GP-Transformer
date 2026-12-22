@@ -22,6 +22,14 @@ module load craype-accel-amd-gfx90a
 source /lustre/orion/syb111/proj-shared/Environments/source_miniconda_frontier.sh
 source activate /lustre/orion/syb111/world-shared/environments/pytorch-rocm/
 
+if [[ "${CONTROLLED_LEARNING:-False}" == "True" ]]; then
+    srun -N 1 -n 1 --gpus-per-task=1 --cpu-bind=cores --export=ALL --kill-on-bad-exit=1 \
+        python -u scripts/train.py --controlled_learning True --control_device cuda \
+        --control_steps "${CONTROL_STEPS:-400}" \
+        --control_output_dir "${CONTROL_OUTPUT_DIR:-data/results/controlled_learning_$SLURM_JOB_ID}"
+    exit $?
+fi
+
 ### train hyperparameters ###
 export G_ENC="${G_ENC:-True}"
 export E_ENC="${E_ENC:-True}"

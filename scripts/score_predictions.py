@@ -37,7 +37,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from utils.provenance import file_record, git_state, invocation, utc_now, write_json  # noqa: E402
-from utils.diagnostics import diagnostic_metrics  # noqa: E402
+from utils.diagnostics import diagnostic_metrics, interaction_design, interaction_contrasts, summarize_interactions  # noqa: E402
 from utils.scoring import (  # noqa: E402
     UNDEFINED_POLICIES,
     ModelRuns,
@@ -126,6 +126,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--diagnostics", action="store_true",
                         help="Also report per-file family decomposition and genetic-novelty diagnostics.")
+    parser.add_argument("--interactions", action="store_true",
+                        help="Test observed two-hybrid/two-environment contrasts, resampling entities and seeds.")
     args = parser.parse_args(argv)
     if args.diagnostics and args.undefined != "zero":
         parser.error("--diagnostics requires --undefined zero for consistent environment coverage")
@@ -158,6 +160,24 @@ def main(argv: list[str] | None = None) -> int:
     pd.concat(per_env, ignore_index=True).to_csv(out / "per_env.csv", index=False)
     if paired:
         pd.DataFrame(paired).to_csv(out / "paired.csv", index=False)
+    if args.interactions:
+        interaction_rows = []
+        for subset, mask in masks.items():
+            selected = truth if mask is None else truth.loc[mask]
+            design = interaction_design(selected)
+            design.to_csv(out / f"interaction_design_{subset}.csv", index=False)
+            for model_index, model in enumerate(models):
+                frames = [frame if mask is None else frame.loc[mask] for frame in model.runs]
+                rectangles = pd.concat([
+                    interaction_contrasts(frame, design).assign(Seed=i, source=source)
+                    for i, (frame, source) in enumerate(zip(frames, model.sources))
+                ], ignore_index=True)
+                rectangles.to_csv(out / f"interaction_rectangles_{model_index}_{subset}.csv.gz", index=False)
+                for scope, values in [("all", rectangles), ("within_tester", rectangles[rectangles.same_tester])]:
+                    result = summarize_interactions(values, n_boot=args.n_boot, seed=args.seed,
+                                                    rank_only=model.rank_only)
+                    interaction_rows.append({"model": model.name, "subset": subset, "scope": scope, **result})
+        pd.DataFrame(interaction_rows).to_csv(out / "interaction_scores.csv", index=False)
     if args.diagnostics:
         train_meta = read_id_env(data / "X_train.csv")
         diagnostic_scores, diagnostic_envs = [], []
@@ -173,8 +193,12 @@ def main(argv: list[str] | None = None) -> int:
         "created_utc": utc_now(),
         "git": git_state(),
         "invocation": invocation(),
-        "settings": {**common, "subsets": list(masks), "diagnostics": args.diagnostics},
-        "diagnostics_source": file_record(REPO_ROOT / "utils" / "diagnostics.py") if args.diagnostics else None,
+        "settings": {**common, "subsets": list(masks), "diagnostics": args.diagnostics,
+                     "interactions": args.interactions,
+                     "interaction_bootstrap": "shared environment/hybrid endpoint multiplicities and resampled training seeds; "
+                                              "equal total weight per surviving environment pair; conditional approximate intervals",
+                     "interaction_relative_zero_tolerance": 1e-6},
+        "diagnostics_source": file_record(REPO_ROOT / "utils" / "diagnostics.py") if args.diagnostics or args.interactions else None,
         "truth": {
             "x_test": file_record(data / "X_test.csv"),
             "y_test": file_record(data / "y_test.csv"),

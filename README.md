@@ -176,6 +176,51 @@ novelty measurements to saved predictions, writing `diagnostic_scores.csv` and
 files are not silently averaged into an ensemble. This path reads 2024 labels
 and must be reported as retrospective development when used to guide choices.
 
+`scripts/score_predictions.py --interactions` adds a direct G×E diagnostic.
+It freezes up to 64 observed environment pairs and up to 12 common hybrids
+per pair, using identifiers only. For every selected pair of hybrids it scores
+the difference between their yield gaps in the two environments. All four
+corners must be observed; plot replicates are averaged first. Output includes
+the fixed designs, source contrasts, and `interaction_scores.csv`, separately
+for all and within-tester rectangles. Correlation uses both orientations of
+each contrast and equal total weight per environment pair. Crossovers are
+reported separately because environment-dependent scaling can create raw
+contrasts while preserving ranks. `--rank-only NAME` omits contrast error and
+skill in yield units for that model. The zero-interaction error is the baseline.
+The endpoint/seed bootstrap preserves shared IDs but gives approximate,
+conditional diagnostic intervals; it does not resolve phenotype noise,
+relatedness between different hybrids, or model-selection uncertainty.
+The same measurements run on the fixed panels during instrumented training.
+Interaction corners are chosen jointly from each partition's full observed
+metadata. Collection adds the required complete pairs and their replicates to
+the inference batch; ordinary PCC still uses its original fixed panel only.
+Separate collection-row manifests make this coverage explicit. Fewer than
+three environments, three hybrids, three environment pairs, or six rectangles
+is marked `insufficient_coverage`, with contrast correlation and bootstrap
+intervals omitted. Passing this minimal guard does not establish population
+representativeness or validate the approximate intervals.
+
+Controlled learnability tests use the actual FullTransformer at a small size:
+
+```bash
+CONTROLLED_LEARNING=True sbatch -J controlled-learning debug.slurm
+# Or use one CPU thread without SLURM:
+python scripts/train.py --controlled_learning True --control_device cpu \
+  --control_output_dir data/results/controlled_learning_cpu
+```
+
+Defaults are three seeds and 400 fixed optimizer steps for additive,
+planted-interaction and independently shuffled-label targets, with both
+isolated MSE and env-PCC objectives. Separate roles hold out pairs, genotypes,
+environments, or both; target normalization and analytical reference fits
+use training rows only. `protocol.json` records the criteria before training.
+Results include final checkpoints, predictions, learning curves, shared-score
+intervals, direct interaction scores and `outcomes.csv`. Existing results are
+never overwritten. Command completion means the measurements finished;
+`outcomes.csv` separately records failed learning criteria. These controls
+test a small model with isolated losses, not the full production-scale,
+regularized training recipe, CSV preprocessing pipeline or field transfer.
+
 ### Key Environment Variables
 
 ```bash

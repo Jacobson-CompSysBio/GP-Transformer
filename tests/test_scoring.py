@@ -22,7 +22,9 @@ from utils.scoring import (  # noqa: E402
     safe_pcc,
     summarize_model,
 )
-from utils.diagnostics import fixed_panel, diagnostic_metrics, collect_panel_predictions
+from utils.diagnostics import (fixed_panel, diagnostic_metrics, collect_panel_predictions,
+                               interaction_design, interaction_contrasts, summarize_interactions,
+                               interaction_collection_panel)
 
 
 def _frame(pred_by_env: dict[str, list[float]], actual_by_env: dict[str, list[float]]) -> pd.DataFrame:
@@ -212,6 +214,137 @@ class DiagnosticTests(unittest.TestCase):
             opt.step()
             outputs.append(net.layer.weight.detach().clone())
         self.assertTrue(torch.equal(*outputs))
+
+
+class InteractionTests(unittest.TestCase):
+    @staticmethod
+    def grid(interaction=True):
+        return pd.DataFrame([
+            {"Env": f"E{j}", "Hybrid": f"G{i}/T", "Actual": g + e + (g * e if interaction else 0),
+             "Pred": g + e + (g * e if interaction else 0)}
+            for j, e in enumerate([-2.0, -.5, 1.0, 2.0]) for i, g in enumerate([-2.0, -1, 1, 2])
+        ])
+
+    def test_design_uses_only_complete_observed_pairs_and_ignores_labels_order_and_replicates(self):
+        frame = self.grid().iloc[:-1]
+        design = interaction_design(frame, max_env_pairs=4, hybrids_per_pair=3, seed=11)
+        shuffled = pd.concat([frame, frame]).sample(frac=1, random_state=4).assign(Actual=-1000, Pred=9)
+        again = interaction_design(shuffled, max_env_pairs=4, hybrids_per_pair=3, seed=11)
+        pd.testing.assert_frame_equal(design, again)
+        values = interaction_contrasts(frame, design)
+        self.assertEqual(len(values), len(design))
+        missing = frame[~((frame.Env == design.iloc[0].EnvA) & (frame.Hybrid == design.iloc[0].HybridA))]
+        with self.assertRaises(ValueError):
+            interaction_contrasts(missing, design)
+
+    def test_additive_effects_cancel_and_planted_interaction_and_crossovers_are_recovered(self):
+        frame = self.grid()
+        design = interaction_design(frame)
+        exact = interaction_contrasts(frame, design)
+        result = summarize_interactions(pd.concat([exact.assign(Seed=i) for i in [1, 2, 3]]), n_boot=100)
+        self.assertAlmostEqual(result['contrast_pcc'], 1)
+        self.assertAlmostEqual(result['contrast_rmse'], 0)
+        self.assertAlmostEqual(result['crossover_balanced_accuracy'], 1)
+        self.assertLess(result['contrast_pcc_bootstrap_sd'], 1e-12)
+        additive = self.grid(interaction=False)
+        zero = interaction_contrasts(additive, design)
+        self.assertTrue((zero.ActualContrast == 0).all())
+        self.assertTrue((zero.PredContrast == 0).all())
+        repeated = pd.concat([frame.assign(Actual=frame.Actual + .5), frame.assign(Actual=frame.Actual - .5)])
+        averaged = interaction_contrasts(repeated, design)
+        np.testing.assert_allclose(averaged.ActualContrast, exact.ActualContrast)
+
+    def test_environment_scaling_is_not_mistaken_for_rank_crossovers(self):
+        frame = self.grid(interaction=False)
+        genotype = frame.Hybrid.str.extract(r'G(\d+)')[0].astype(float) + 1
+        scale = frame.Env.str[1:].astype(float) + 1
+        frame['Pred'] = genotype * scale + scale * 10
+        values = interaction_contrasts(frame, interaction_design(frame))
+        result = summarize_interactions(values, n_boot=20, rank_only=True)
+        self.assertGreater(result['pred_contrast_rms'], 0)
+        self.assertEqual(result['pred_crossover_fraction'], 0)
+        self.assertTrue(np.isnan(result['contrast_rmse']))
+        self.assertTrue(np.isnan(result['contrast_skill']))
+
+    def test_seed_alignment_and_insufficient_overlap_are_explicit(self):
+        frame = self.grid()
+        values = interaction_contrasts(frame, interaction_design(frame))
+        wrong = values.assign(Seed=2).copy()
+        wrong.loc[0, 'ActualContrast'] += 1
+        with self.assertRaises(ValueError):
+            summarize_interactions(pd.concat([values.assign(Seed=1), wrong]), n_boot=10)
+        sparse = frame.drop_duplicates('Hybrid')
+        design = interaction_design(sparse)
+        self.assertTrue(design.empty)
+        result = summarize_interactions(interaction_contrasts(sparse, design))
+        self.assertEqual(result['status'], 'no_observed_rectangles')
+        self.assertNotIn('contrast_pcc', result)
+
+    def test_contrast_score_is_invariant_to_arbitrary_identifier_orientations(self):
+        frame = self.grid()
+        frame['Pred'] += .3 * np.sin(frame.Actual)
+        original = summarize_interactions(interaction_contrasts(frame, interaction_design(frame)), n_boot=0)
+        renamed = frame.replace({'Env': {'E0': 'Z', 'E1': 'B', 'E2': 'A', 'E3': 'Q'},
+                                  'Hybrid': {'G0/T': 'Z/T', 'G1/T': 'A/T', 'G2/T': 'Q/T', 'G3/T': 'B/T'}})
+        again = summarize_interactions(interaction_contrasts(renamed, interaction_design(renamed)), n_boot=0)
+        self.assertAlmostEqual(original['contrast_pcc'], again['contrast_pcc'], places=12)
+        self.assertAlmostEqual(original['contrast_rmse'], again['contrast_rmse'], places=12)
+
+    def test_joint_collection_preserves_base_panel_and_collects_all_required_replicates(self):
+        frame = pd.concat([self.grid(), self.grid()], ignore_index=True)
+        frame['row_index'] = np.arange(len(frame))
+        base = fixed_panel(frame, hybrids_per_env=1)
+        design = interaction_design(frame)
+        original = base.copy(deep=True)
+        collection = interaction_collection_panel(frame, base, design)
+        pd.testing.assert_frame_equal(base, original)
+        self.assertEqual(len(collection), len(frame))
+        self.assertFalse(collection.row_index.duplicated().any())
+        self.assertTrue(set(base.dataset_index) <= set(collection.dataset_index))
+        small = interaction_contrasts(frame, design.iloc[:1])
+        result = summarize_interactions(small, n_boot=100)
+        self.assertEqual(result['status'], 'insufficient_coverage')
+        self.assertTrue(np.isnan(result['contrast_pcc']))
+        self.assertEqual(result['contrast_pcc_bootstrap_draws'], 0)
+        self.assertTrue(np.isnan(result['contrast_pcc_bootstrap_sd']))
+
+
+class ControlledLearningTests(unittest.TestCase):
+    def test_control_roles_are_disjoint_and_shuffling_never_crosses_roles(self):
+        from utils.diagnostic_controls import controlled_data
+
+        rows, genotype, environment, targets = controlled_data()
+        again = controlled_data()
+        pd.testing.assert_frame_equal(rows, again[0])
+        train = rows[rows.role == 'train']
+        both = rows[rows.role == 'new_both']
+        self.assertFalse(set(train.Hybrid) & set(both.Hybrid))
+        self.assertFalse(set(train.Env) & set(both.Env))
+        self.assertEqual(len(np.unique(genotype, axis=0)), 36)
+        np.testing.assert_allclose(targets['additive'], .7 * (genotype[:, 0] - 1) + .3 * environment[:, 0])
+        for role in rows.role.unique():
+            mask = rows.role.to_numpy() == role
+            np.testing.assert_array_equal(np.sort(targets['interaction'][mask]), np.sort(targets['shuffled'][mask]))
+
+    def test_small_actual_model_run_writes_protocol_predictions_and_separate_failures(self):
+        import json
+        from utils.diagnostic_controls import run_controlled_learning
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            results = run_controlled_learning(out, steps=1, seeds=[1], objectives=['mse'])
+            self.assertEqual(set(results.case), {'additive', 'interaction', 'shuffled'})
+            protocol = json.loads((out / 'protocol.json').read_text())
+            self.assertTrue(protocol['verification_only'])
+            self.assertEqual(protocol['steps'], 1)
+            self.assertEqual(protocol['criteria_fixed_before_training']['positive_mse_skill_new_both'], .9)
+            for case in results.case:
+                frame = pd.read_csv(out / f'{case}_mse_s1_predictions.csv.gz')
+                self.assertEqual(len(frame), 432)
+                self.assertTrue(np.isfinite(frame[['Actual', 'Pred']].to_numpy()).all())
+                self.assertTrue((out / f'{case}_mse_s1.pt').exists())
+            with self.assertRaises(FileExistsError):
+                run_controlled_learning(out, steps=1, seeds=[1], objectives=['mse'])
 
 
 if __name__ == "__main__":

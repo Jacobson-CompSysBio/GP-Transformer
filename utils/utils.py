@@ -48,6 +48,12 @@ def str2bool(v):
 
 def parse_args():
     p = argparse.ArgumentParser()
+    p.add_argument("--controlled_learning", type=str2bool, default=False)
+    p.add_argument("--control_output_dir", default="data/results/controlled_learning")
+    p.add_argument("--control_steps", type=int, default=400)
+    p.add_argument("--control_seeds", type=int, nargs="+", default=[1, 2, 3])
+    p.add_argument("--control_device", choices=["cpu", "cuda"], default="cpu")
+    p.add_argument("--control_objectives", nargs="+", choices=["mse", "envpcc"], default=["mse", "envpcc"])
     p.add_argument("--g_enc", type=str2bool, default=True)
     p.add_argument("--e_enc", type=str2bool, default=True)
     p.add_argument("--ld_enc", type=str2bool, default=True)

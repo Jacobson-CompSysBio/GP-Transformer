@@ -35,7 +35,9 @@ from utils.utils import *
 from utils.utils import EnvStratifiedSampler, str2bool
 from utils.backtest import order_outer_predictions
 from utils.scoring import prediction_metrics
-from utils.diagnostics import fixed_panel, diagnostic_metrics, collect_panel_predictions
+from utils.diagnostics import (fixed_panel, diagnostic_metrics, collect_panel_predictions,
+                               interaction_design, interaction_contrasts, summarize_interactions,
+                               interaction_collection_panel)
 from utils.provenance import git_state, write_json, sha256_file
 import pandas as pd
 
@@ -128,6 +130,13 @@ def _wandb_safe_group_name(name: str, limit: int = 128) -> str:
 def main():
     # setup
     args = parse_args()
+    if args.controlled_learning:
+        from utils.diagnostic_controls import run_controlled_learning
+        outcomes = run_controlled_learning(args.control_output_dir, steps=args.control_steps,
+                                          seeds=args.control_seeds, device=args.control_device,
+                                          objectives=args.control_objectives)
+        print(outcomes.to_string(index=False))
+        return
     base_run_name = make_run_name(args)
     wandb_run_name = add_runtime_suffix(base_run_name, getattr(args, "seed", None))
     wandb_group_name = _wandb_safe_group_name(base_run_name)
@@ -341,10 +350,11 @@ def main():
 
     diagnostic_panels = {}
     if diagnostics_interval:
-        diagnostic_panels = {
-            "train": (train_ds, fixed_panel(train_ds.meta, diagnostics_hybrids, diagnostics_seed)),
-            "validation": (val_ds, fixed_panel(val_ds.meta, diagnostics_hybrids, diagnostics_seed)),
-        }
+        for name, dataset in [("train", train_ds), ("validation", val_ds)]:
+            panel = fixed_panel(dataset.meta, diagnostics_hybrids, diagnostics_seed)
+            design = interaction_design(dataset.meta)
+            collection = interaction_collection_panel(dataset.meta, panel, design)
+            diagnostic_panels[name] = (dataset, panel, collection, design)
 
     train_sampler = DistributedSampler(train_ds, shuffle=True)
     val_sampler = DistributedSampler(val_ds, shuffle=False)
@@ -641,7 +651,8 @@ def main():
                 "panels": {},
             }
             training_pairs = set(zip(train_ds.meta["Env"], train_ds.meta["Hybrid"]))
-            for name, (_, panel) in diagnostic_panels.items():
+            diagnostic_interactions = {}
+            for name, (_, panel, collection, design) in diagnostic_panels.items():
                 path = diagnostic_dir / f"{name}_rows.csv"
                 panel.to_csv(path, index=False)
                 overlap = np.mean([(e, h) in training_pairs for e, h in zip(panel.Env, panel.Hybrid)])
@@ -650,6 +661,18 @@ def main():
                     "environments": panel.Env.nunique(), "training_pair_overlap_fraction": float(overlap),
                     "role": "in_sample" if overlap == 1 else "held_out_pairs" if overlap == 0 else "mixed_overlap",
                     "path": str(path), "sha256": sha256_file(path),
+                }
+                collection_path = diagnostic_dir / f"{name}_collection_rows.csv"
+                collection.to_csv(collection_path, index=False)
+                design_path = diagnostic_dir / f"{name}_interaction_design.csv"
+                design.to_csv(design_path, index=False)
+                diagnostic_interactions[name] = design
+                manifest["panels"][name]["interaction_design"] = {
+                    "path": str(design_path), "sha256": sha256_file(design_path), "rectangles": len(design),
+                    "collection_path": str(collection_path), "collection_sha256": sha256_file(collection_path),
+                    "collection_rows": len(collection),
+                    "relative_zero_tolerance": 1e-6,
+                    "bootstrap": "environment/hybrid endpoint multiplicities; conditional single-run diagnostic uncertainty",
                 }
             write_json(diagnostic_dir / "manifest.json", manifest)
             run.config.update({"diagnostics_interval": diagnostics_interval,
@@ -1361,17 +1384,31 @@ def main():
 
         if diagnostics_interval and (epoch_num % diagnostics_interval == 0 or epoch_num in checkpoint_epochs):
             diagnostic_log = {"epoch": epoch_num}
-            for name, (dataset, panel) in diagnostic_panels.items():
-                frame = collect_panel_predictions(model, dataset, panel,
-                                                  batch_size=args.batch_size, device=device)
+            for name, (dataset, panel, collection, _) in diagnostic_panels.items():
+                collected = collect_panel_predictions(model, dataset, collection,
+                                                      batch_size=args.batch_size, device=device)
                 if is_main(rank):
+                    frame = collected[collected.dataset_index.isin(panel.dataset_index)].copy()
                     frame.to_csv(diagnostic_dir / f"epoch_{epoch_num:04d}_{name}_predictions.csv.gz", index=False)
+                    collected.to_csv(diagnostic_dir / f"epoch_{epoch_num:04d}_{name}_interaction_predictions.csv.gz", index=False)
                     for head, column in (("total", "Pred"), ("rank", "RankPred")):
                         scored = frame.assign(Pred=frame[column])
                         scores, env_scores = diagnostic_metrics(scored, train_ds.meta, rank_only=head == "rank")
                         stem = diagnostic_dir / f"epoch_{epoch_num:04d}_{name}_{head}"
                         scores.to_csv(f"{stem}_scores.csv", index=False)
                         env_scores.to_csv(f"{stem}_per_env.csv", index=False)
+                        rectangles = interaction_contrasts(collected.assign(Pred=collected[column]), diagnostic_interactions[name])
+                        rectangles.to_csv(f"{stem}_interactions.csv.gz", index=False)
+                        interaction_rows = []
+                        for scope, values in [("all", rectangles), ("within_tester", rectangles[rectangles.same_tester])]:
+                            direct = summarize_interactions(values, rank_only=head == "rank")
+                            interaction_rows.append({"scope": scope, **direct})
+                            diagnostic_log.update({
+                                f"diagnostics/{name}/{head}/interaction_{scope}/{key}": value
+                                for key, value in direct.items()
+                                if isinstance(value, (int, float)) and np.isfinite(value)
+                            })
+                        pd.DataFrame(interaction_rows).to_csv(f"{stem}_interaction_scores.csv", index=False)
                         for row in scores.to_dict("records"):
                             subset = row.pop("subset")
                             diagnostic_log.update({

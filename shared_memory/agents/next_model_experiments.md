@@ -876,3 +876,129 @@ whether the model/optimizer learns an attainable target on a fixed small panel.
 These are proposed diagnostics, not launched training campaigns. Predictive
 usefulness of any new monitor must be evaluated across recipe changes and
 historical years, beyond correlation among serial checkpoints.
+
+## 2026-12-21 - Direct interactions and controlled learning [ITERATE: implementation verification]
+
+The user authorized implementing and exercising both proposed diagnostics.
+Before the first full controlled suite, fix data seed **20261221**, training
+seeds **1-3**, **400** optimizer steps, AdamW LR **0.003**, weight decay zero,
+gradient clipping 1, and final-step evaluation only. Cases are additive,
+planted interaction, and independently shuffled labels within each disjoint
+evaluation role. Both isolated MSE and env-PCC losses are tested. The learner
+is the actual FullTransformer/MoE/shared-feature-affine implementation at a
+small size (8 SNP tokens, one environment feature, width 32, four heads,
+one block, eight experts plus shared expert, no dropout or calibration).
+Auxiliary terms are disabled to isolate learnability. These tests do not
+reproduce the production sequence length or full regularized objective.
+
+The feature grid has 36 unique genotypes and 12 environments. Identifier-only
+roles separate training, held-out pairs, new genotypes, new environments, and
+both new. Target normalization and analytical additive/bilinear reference fits
+use training rows only. Before any optimizer step, `protocol.json` records
+the source, rows, configuration and criteria: positive-case MSE skill against
+the training mean at least 0.90 (MSE objective), new-both macro env-PCC at least
+0.90 (env-PCC objective), and planted-interaction contrast correlation at least
+0.80. Shuffled-label results are flagged for investigation if the new-both PCC
+interval's lower bound exceeds 0.25. A failed criterion is a reported result,
+not a reason to choose another checkpoint or silently extend the budget.
+Single-seed/one-step unit exercises are explicitly functional verification.
+
+The direct diagnostic freezes observed rectangles by identifiers only,
+averages plot replicates, rejects missing corners, and records crossovers
+separately from raw nonadditivity. Its correlation uses both signs of every
+contrast, making arbitrary ID orientation irrelevant. Environment pairs get
+equal total weight. Diagnostic bootstrap draws share endpoint multiplicities
+for reused environments/hybrids and resample training seeds, rather than
+pretending rectangles are IID. These nonlinear, dependent-contrast intervals
+are approximate and conditional on observed coverage, not validated population
+confidence intervals. They omit uncertainty from model selection and genetic
+relatedness beyond reused hybrid IDs. Observed contrasts also include phenotype
+noise. Rank-only inputs have no yield-scale contrast error/skill claim.
+
+The full correction campaign remains isolated at source 755b19b in job 6214071.
+
+### Controlled-suite outcome and interaction verification
+
+**Controlled job 6214293 COMPLETED, exit 0, in 2m12s.** All eighteen fits
+(three cases x two objectives x three seeds) ran exactly 400 steps. Additive
+controls pass with both losses. The planted-interaction MSE control passes;
+the env-PCC control **FAILS** its predeclared new-both criterion. Neither
+shuffled-label control triggers the predeclared investigation threshold.
+No budget, checkpoint, seed or threshold was changed to rescue the failure.
+
+Final new-genotype/new-environment macro env-PCC, mean +/- environment x seed
+bootstrap SD (1,000 draws, seed 0; four synthetic held-out environments):
+
+| case | isolated MSE | isolated env-PCC |
+|---|---:|---:|
+| additive | 0.99990 +/- 0.00005 | 0.99979 +/- 0.00006 |
+| planted interaction | 0.99816 +/- 0.00145 | 0.66854 +/- 0.33713 |
+| independently shuffled | 0.04796 +/- 0.18173 | 0.03795 +/- 0.13463 |
+
+On the planted interaction, all three env-PCC runs have final training PCC
+0.99998-0.99999, while seeds 2/3 reverse ranking in held-out **E05** (PCC
+-0.97766 / -0.99908); seed 1 scores +0.99971 there. The true genetic-effect
+slope in that environment is weakly positive; it lies between observed
+training environments around the true sign-change boundary. MSE learns the
+planted signal in all three seeds. This isolates a reproducible failure in
+this small, noise-free setting; it is not proof of the cause of the maize
+failure or grounds for adopting MSE in the full recipe without a separate
+experiment. Pure env-PCC has no calibrated contrast RMSE/skill claim.
+
+Results: `data/results/controlled_learning_6214293/` contains the protocol,
+features, targets/roles, checkpoints, learning curves, predictions, shared
+scores, direct interaction scores, outcomes and `learning_diagnostics.png`.
+Validation receipt `logs/controlled_learning_6214293_validation.json` checks
+all eighteen checkpoints/prediction sets and train-only normalization; a
+checkpoint reloaded on CPU matches the GPU predictions within 1.1e-6.
+
+**Direct retrospective application.** Twelve existing prediction files
+(control/tokenizer, epochs 50/400, three seeds each) were scored on fixed
+designs for all/new/known hybrids, with all/within-tester scopes. All-row
+design: 4,224 rectangles, 64 environment pairs, all 22 environments. At epoch
+400, mean-seed contrast correlation is control **-0.05412 +/- 0.11873** and
+tokenizer **-0.03601 +/- 0.13566** diagnostic bootstrap SD. Both intervals
+include zero; crossover balanced accuracy is approximately 0.50. This does not
+demonstrate predictive interaction skill on these noisy observed contrasts.
+These are conditional retrospective diagnostics, not a biological claim that
+GxE is absent. Outputs:
+`data/results/checkpoint_selection_2024/next_model_20261221/direct_interactions/`.
+
+**Coverage correction.** Initial eight-GPU integration smoke **6214314**
+completed in 4m25s and verified both heads at both epochs, but exposed only
+**one** validation rectangle when corners were sought inside independently
+sampled base panels. The corrected collector freezes rectangles from the
+partition's full observed metadata, adds every required physical replicate
+to inference, and retains the original base panel for ordinary PCC scoring.
+Collection manifests and prediction files are separate from the base panel.
+Fewer than three environments/hybrids/environment-pairs or six rectangles
+now yields `insufficient_coverage`, no contrast correlation and no bootstrap
+interval. This minimal guard is not a claim of statistical sufficiency.
+The analytical/control and full 2024 designs exceed it. Unit tests explicitly
+verify the sparse case and unchanged base panels.
+
+Before this implementation the ROCm-loaded suite had **55 passes and the
+same two pre-existing failures**; after the coverage correction it has
+**63 passes and those same two failures**. Logs:
+`logs/interaction_controls_tests_before.log` and
+`logs/interaction_controls_tests_after_coverage.log`.
+The direct scoring and controlled learning implementations are in
+`utils/diagnostics.py` and `utils/diagnostic_controls.py`; existing
+`scripts/train.py`, `scripts/score_predictions.py` and `debug.slurm` expose
+the workflows. No full-production model, loss or input recipe was changed.
+
+**Corrected end-to-end verification:** eight-GPU smoke **6214384 COMPLETED,
+exit 0, in 4m27s**. Base PCC panels stay at 3,136/467 physical rows. Joint
+collection uses 6,224/2,713 rows, supporting **3,595 training and 3,987 LEO
+monitor rectangles**. Every required row appears once; both heads and both
+scopes at both epochs reconstruct independently from saved predictions,
+including coverage flags and omission of rank-only contrast error/skill.
+Checkpoint 1 was saved and reloaded/evaluated successfully. Receipt:
+`logs/interaction_coverage_6214384_validation.json`. The earlier sparse-panel
+run remains documented as the reason for correcting collection coverage.
+Minimum-coverage guard behavior is unit-tested separately.
+
+Job **6214071 is now RUNNING**, with finite training steps, from its unchanged
+755b19b runtime snapshot. These diagnostic/control changes do not enter it.
+Disposition: **KEEP the diagnostic instrumentation; ITERATE on the isolated
+env-PCC controlled-learning failure**. No production loss change was launched.
