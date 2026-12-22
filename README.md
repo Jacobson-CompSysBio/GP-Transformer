@@ -81,8 +81,27 @@ Composite losses are specified via `LOSS` (e.g., `"envpcc"`, `"mse+envpcc"`) wit
 | `envspearman` | 1 − macro-averaged per-environment Spearman correlation (differentiable via soft ranks) |
 | `spearman` | 1 − global differentiable Spearman correlation |
 | `envmse` | Macro-averaged per-environment MSE |
+| `envpairsoft` | Pairwise cross-entropy with sigmoid targets from observed yield gaps |
+| `envlistnet` | Listwise cross-entropy between target and prediction softmax distributions |
+| `envpairhuber` | Huber loss on within-environment pairwise yield differences |
+| `envpairhard` | Pairwise logistic ranking with hard order labels and probability 0.5 for ties |
 | `ktau` | Differentiable Kendall-tau ranking loss |
 | `xi` | Reserved placeholder; `build_loss("xi")` raises until `XiLoss.forward()` is implemented |
+
+The four comparison losses average comparisons within each environment and then
+weight environments equally. They compare the supplied rows; aggregate physical
+replicates before use if pair-level weighting is required. Environments with
+fewer than two rows are omitted; an all-singleton batch returns differentiable
+zero. `--ranking_temperature` (default 1) controls the probabilistic losses;
+`--pair_huber_delta` (default 1) controls Huber. Normal training fits one population
+SD on its actual training targets and divides predictions and targets by it
+inside the comparison loss. Temperature/delta use those globally scaled units;
+the model outputs and calibration targets retain their existing units. An
+explicit positive `--ranking_target_scale` overrides that training-only fit.
+The controlled suite already standardizes its targets and defaults to scale 1.
+Scales, temperature and delta must be finite and positive. These losses do not fit environment mean yield,
+so their raw outputs have no absolute-yield calibration claim. Any fitted scale
+must come from training rows. No per-environment standardization is applied.
 
 ### Contrastive Learning (Optional)
 
@@ -207,6 +226,10 @@ CONTROLLED_LEARNING=True sbatch -J controlled-learning debug.slurm
 # Or use one CPU thread without SLURM:
 python scripts/train.py --controlled_learning True --control_device cpu \
   --control_output_dir data/results/controlled_learning_cpu
+# Compare all isolated objectives on the fixed synthetic controls:
+CONTROLLED_LEARNING=True \
+CONTROL_OBJECTIVES="mse envpcc envpairsoft envlistnet envpairhuber envpairhard" \
+  sbatch -J objective-controls debug.slurm
 ```
 
 Defaults are three seeds and 400 fixed optimizer steps for additive,
@@ -220,6 +243,30 @@ never overwritten. Command completion means the measurements finished;
 `outcomes.csv` separately records failed learning criteria. These controls
 test a small model with isolated losses, not the full production-scale,
 regularized training recipe, CSV preprocessing pipeline or field transfer.
+`CONTROL_OBJECTIVES`, `CONTROL_SEEDS`, `CONTROL_STEPS`, `RANKING_TEMPERATURE`
+and `PAIR_HUBER_DELTA` configure the controlled SLURM path; their defaults retain
+the original MSE/env-PCC comparison. Direct CLI equivalents include
+`--control_objectives` and `--control_seeds`. The suite records objective values,
+per-environment scores, and fixed-grid genetic-effect curves/crossover locations
+for the planted interaction. All comparisons use the same training-only global
+target normalization. MSE skill is reported only for the MSE baseline; the other
+objectives use ranking/interaction criteria and omit yield-scale error claims.
+
+The 2024 launcher accepts `LOSS`, `RANKING_TEMPERATURE` and `PAIR_HUBER_DELTA`
+overrides while retaining environment-stratified sampling for all comparison
+objectives. For example:
+
+```bash
+CELLS="1 2 3" LOSS=envlistnet ANALYZE_2024=True sbatch selection_free.slurm
+```
+
+`ANALYZE_2024=True` runs the existing checkpoint averager after all cells succeed.
+Its seed-inclusive comparison uses control 6156679, the five-seed control/Wide
+& Deep incumbent (6156679/6193075), and fixed candidate weights 0/0.1/0.25/0.5.
+`ensemble_env_seed_*` outputs recompute normalizations after resampling seeds;
+the original `scores.csv` intervals condition on the fixed trained ensemble.
+Raw epoch-400 yield-scale metrics are reported separately. All 2024-guided
+choices remain retrospective development.
 
 ### Key Environment Variables
 

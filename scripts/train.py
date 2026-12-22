@@ -21,6 +21,8 @@ from models.config import Config
 from utils.get_lr import get_lr
 from utils.loss import (
     build_loss,
+    uses_environment_loss,
+    ranking_loss_scale,
     GlobalPearsonCorrLoss,
     GenomicContrastiveLoss,
     EnvironmentContrastiveLoss,
@@ -134,7 +136,11 @@ def main():
         from utils.diagnostic_controls import run_controlled_learning
         outcomes = run_controlled_learning(args.control_output_dir, steps=args.control_steps,
                                           seeds=args.control_seeds, device=args.control_device,
-                                          objectives=args.control_objectives)
+                                          objectives=args.control_objectives,
+                                          ranking_temperature=args.ranking_temperature,
+                                          pair_huber_delta=args.pair_huber_delta,
+                                          ranking_target_scale=(1.0 if args.ranking_target_scale is None
+                                                                else args.ranking_target_scale))
         print(outcomes.to_string(index=False))
         return
     base_run_name = make_run_name(args)
@@ -302,6 +308,11 @@ def main():
         aux_traits_path=aux_traits_path,
     )
     env_scaler = train_ds.scaler
+    ranking_target_scale = ranking_loss_scale(args.loss, train_ds.total_series.to_numpy(), args.ranking_target_scale)
+    if is_main(rank):
+        print(f"[INFO] Comparison target scale: {ranking_target_scale:.12g}; "
+              f"mode={'automatic_train_only' if args.ranking_target_scale is None else 'explicit'}; "
+              f"training_rows={len(train_ds)}")
     y_scalers = train_ds.label_scalers
     marker_stats = train_ds.marker_stats
     leo_val_envs = train_ds.leo_val_envs  # Pass to val_ds for consistency
@@ -364,9 +375,9 @@ def main():
     min_samples_per_env = _get_arg_or_env("min_samples_per_env", "MIN_SAMPLES_PER_ENV", 32, int)
     use_batch_sampler = False
     
-    if env_stratified and "envpcc" in args.loss.lower():
+    if env_stratified and uses_environment_loss(args.loss):
         if is_main(rank):
-            print(f"[INFO] Using environment-stratified sampling for envpcc loss")
+            print(f"[INFO] Using environment-stratified sampling for {args.loss} loss")
             print(f"[INFO] min_samples_per_env = {min_samples_per_env}")
         train_sampler = EnvStratifiedSampler(
             env_ids=train_ds.env_id_tensor.tolist(),
@@ -518,7 +529,10 @@ def main():
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     
     # build loss
-    loss_function = build_loss(args.loss, args.loss_weights)
+    loss_function = build_loss(args.loss, args.loss_weights,
+                               ranking_temperature=args.ranking_temperature,
+                               pair_huber_delta=args.pair_huber_delta,
+                               ranking_target_scale=ranking_target_scale)
     
     # contrastive objectives (ablation mode: none, g, e, g+e)
     contrastive_mode = _normalize_choice(
@@ -683,6 +697,9 @@ def main():
         # loss tracking
         wandb.config.update({"loss": args.loss,
                              "loss_weights": args.loss_weights,
+                             "ranking_temperature": args.ranking_temperature,
+                             "pair_huber_delta": args.pair_huber_delta,
+                             "ranking_target_scale": ranking_target_scale,
                              "selection_metric": "val_loss/env_avg_pearson",
                              "n_embd": args.emb_size,
                              "gxe_layers": args.gxe_layers,
@@ -883,6 +900,9 @@ def main():
                 ),
                 "loss": args.loss,
                 "loss_weights": args.loss_weights,
+                "ranking_temperature": args.ranking_temperature,
+                "pair_huber_delta": args.pair_huber_delta,
+                "ranking_target_scale": ranking_target_scale,
                 "scale_targets": args.scale_targets,
                 "calibration_mode": calibration_mode,
                 "use_parent_embeddings": use_parent_embeddings,

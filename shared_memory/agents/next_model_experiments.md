@@ -1002,3 +1002,554 @@ Job **6214071 is now RUNNING**, with finite training steps, from its unchanged
 755b19b runtime snapshot. These diagnostic/control changes do not enter it.
 Disposition: **KEEP the diagnostic instrumentation; ITERATE on the isolated
 env-PCC controlled-learning failure**. No production loss change was launched.
+
+## 2026-12-22 - Diagnostic conclusions and guidance [KEEP diagnostics; ITERATE objective/transfer]
+
+The user requested a synthesis of the completed GxE diagnostics and durable
+guidance. Rechecked the saved control outcomes, per-environment predictions,
+interaction summaries, verification receipts and SLURM accounting. Jobs
+**6214293** (controlled learning), **6214384** (corrected interaction collection)
+and **6214071** (full shared-state/locus-correction campaign) all completed with
+exit **0:0**. The earlier sections describe their protocols and implementation.
+This section records what their results support and how to use them.
+
+**1. Pure env-PCC has a reproducible transfer failure on a learnable interaction.**
+All eighteen prescribed synthetic fits finished their original 400 steps.
+New-genotype/new-environment macro env-PCC, mean +/- environment x training-seed
+bootstrap SD (three training seeds, 1,000 draws, four held-out environments):
+
+| synthetic target | isolated MSE | isolated env-PCC |
+|---|---:|---:|
+| additive | 0.99990 +/- 0.00005 | 0.99979 +/- 0.00006 |
+| planted GxE interaction | 0.99816 +/- 0.00145 | 0.66854 +/- 0.33713 |
+| independently shuffled by evaluation role | 0.04796 +/- 0.18173 | 0.03795 +/- 0.13463 |
+
+The env-PCC interaction control fails its predeclared criterion, despite final
+training PCC of 0.99998-0.99999. Seeds 2/3 reverse rankings in held-out E05
+(-0.97766/-0.99908); seed 1 gets +0.99971. E05 is an interpolation environment
+near the planted change in the sign of the genetic effect. The MSE runs learn
+the interaction in every seed. Thus this small actual FullTransformer/MoE can
+represent and learn the signal, while optimizing training correlation alone
+can leave its transfer unreliable. Successful additive controls and null-like
+held-out shuffled controls help localize the failure; they do not prove the
+absence of every possible leakage or implementation issue.
+
+A useful mechanism to test is that within-environment correlation does not
+identify the magnitude of genetic effects, allowing a misplaced sign-change
+boundary between training environments. This is a hypothesis about the failure,
+not an identified cause of production maize behavior. The toy control has eight
+SNP tokens, no dropout/calibration/auxiliary terms and a different optimizer
+budget from production. Do not infer that pure PCC can never learn GxE, that
+production capacity is sufficient, or that replacing its loss with MSE is already
+validated. Sources: `data/results/controlled_learning_6214293/{outcomes,scores,`
+`interaction_per_environment,learning_curves}.csv` and `protocol.json`.
+
+**2. Existing field predictions do not establish interaction-prediction skill.**
+The retrospective 2024 observed-rectangle diagnostic removes additive genotype
+and environment main effects. On the fixed all-row design (4,224 rectangles,
+64 environment pairs, 22 environments), epoch-400 contrast PCC is control
+**-0.05412 +/- 0.11873**, original feature-affine tokenizer
+**-0.03601 +/- 0.13566** diagnostic bootstrap SD. Both 95% intervals include
+zero, and crossover balanced accuracy is about 0.50. These measurements concern
+the original `snpaff` replacement and control, not the later `snpres` correction.
+Observed phenotypic contrasts contain noise; shared rectangles are dependent.
+The intervals resample reused hybrid/environment endpoints and training seeds
+and remain approximate, conditional diagnostics. Do not claim biological GxE
+is absent or interpret ordinary yield PCC as evidence of learned interactions.
+Source: `data/results/checkpoint_selection_2024/next_model_20261221/`
+`direct_interactions/interaction_scores.csv`.
+
+**3. Better training fit is not a validated deployment monitor.** The earlier
+three-seed tokenizer trajectory improves sampled training fit and in-sample LEO
+PCC while 2024 checkpoint PCC drops 0.40939 -> 0.36785 from epoch 50 to 400.
+The covariance decomposition attributes most of this drop to the between-tester
+component; family-centered PCC also declines. This localizes lost correlation,
+without identifying a causal loss term. Keep family/main-effect transfer and
+direct interaction skill as separate measurements. `FULL_DATA=True` includes
+the LEO rows in training, so neither that monitor nor a fixed training panel
+estimates future-year/new-hybrid accuracy.
+
+**Operating guidance for subsequent work:**
+
+- **KEEP** fixed, identifier-selected panels and separate rank/total-head scores,
+  family decomposition and direct observed-rectangle diagnostics. Preserve all
+  required observed corners/replicates. The corrected smoke supports 3,595 train
+  and 3,987 LEO rectangles with ordinary PCC panels unchanged. Sparse designs
+  must return `insufficient_coverage`; successful smoke tests establish collection
+  correctness, not predictive diagnostic value.
+- **ITERATE** first on the bounded synthetic env-PCC failure. A next controlled
+  comparison can test one scale-sensitive supervision term while retaining the
+  original splits, seeds, budget, final-step rule and failure thresholds. Inspect
+  held-out effect signs near the crossover boundary as well as aggregate PCC.
+  Specify any expanded protocol before training; do not silently tune seeds,
+  checkpoints, thresholds or training duration to turn this failure into a pass.
+- Treat any subsequent production objective change as a separate experiment.
+  Preserve monotonic positive-scale calibration, training-only fitted statistics,
+  the fixed checkpoint rule and one-change-at-a-time discipline. Keep reporting
+  raw-yield env-MSE separately from rank-normalized ensemble scores.
+- Assess transfer on genuine forward-year/new-hybrid holdouts across recipe
+  changes, with >=3 seeds and environment-level uncertainty. Fixed panels improve
+  measurement stability; they have not been validated as forecasting or selection
+  rules. Reuse of historical folds and every 2024-driven choice must be disclosed;
+  reserve unexamined labels for final prospective assessment.
+
+No additional training was launched and no production model/loss was changed
+during this synthesis.
+
+### Overnight shared-state/locus-correction result [ITERATE; retain incumbent]
+
+Job **6214071** finished all three seeds and sixteen fixed checkpoints per seed
+at **03:00:57 EST on 2026-12-22** (5h05m47s), from unchanged source **755b19b**.
+Applied the registered equal-weight checkpoint average and global candidate
+weights {0, 0.1, 0.25, 0.5}. This is a representation experiment separate from
+the diagnostic control suite.
+
+| fixed rank ensemble | all rows | new hybrids | known hybrids |
+|---|---:|---:|---:|
+| matched control, seeds 1-3 | 0.40149 | 0.31506 | 0.62389 |
+| shared-state/locus correction, seeds 1-3 | 0.38855 | 0.29656 | 0.62933 |
+| existing five-plus-five control/Wide & Deep incumbent | 0.42098 | 0.34470 | 0.62369 |
+| incumbent plus correction at weight 0.1 | 0.42170 | 0.34499 | 0.62603 |
+
+The candidate's all-row standalone difference is **-0.01294 +/- 0.01321**
+bootstrap SD, 95% interval **[-0.03800, +0.01397]**. Across its three seed
+checkpoint averages, all-row PCC SD is **0.01573** (new **0.01610**, known
+**0.01095**). The weight-0.1 global addition gives **+0.00072 +/- 0.00087**,
+interval **[-0.00071, +0.00268]**, relative to the incumbent. All-row scores at
+weights 0.25/0.5 are 0.42115/0.41568. Thus no registered global addition meets
+the KEEP gate (+0.003 and a positive interval); positive point increments at
+0.1/0.25 also mean the literal CUT condition is unmet. **ITERATE** is the
+registered disposition, with no automatic follow-up launch. Retain **0.42098**
+as the incumbent; the observed 0.42170 is an unadopted development comparison.
+
+The separately specified exploratory weight-0.25 family-preserving variant,
+matching residual SD within each full environment/tester group, scores
+**0.42098 all / 0.34510 new / 0.62507 known**. Its all-row increment is
+**-0.000007 +/- 0.001720**, interval **[-0.003035, +0.003701]**; it supplies
+no clear gain. Family means/scales use predictions only and are recomputed for
+every resampled ensemble. This variant does not alter the global decision rule.
+
+As a separate descriptive calibration check, epoch-400 raw-yield env-MSE is
+**10.94210 +/- 0.49393 seed SD** for the correction versus
+**12.92691 +/- 1.09886** for matched control. This single fixed epoch's scale
+behavior does not establish calibration of the registered rank ensemble or a
+joint ranking/calibration improvement.
+
+These uncertainty estimates use 10,000 bootstrap draws, seed 0, shared
+environment draws and independently resampled seeds within each recipe, with
+ensemble normalizations/PCC recomputed. Balanced-seed scores reconstruct the
+existing incumbent and agree with the shared scorer and existing checkpoint
+averager within 1e-10. All 48 candidate prediction files pass finite-value,
+canonical-row alignment and label-agreement checks. The checkpoint averager's
+original intervals condition on the fixed trained ensemble; use the additional
+`ensemble_env_seed_*` files for the seed-inclusive read above. Intervals remain
+conditional on retrospective 2024 recipe/weight search. Rank ensembles have no
+yield-scale MSE and this run has no measured forward-year transfer.
+
+Outputs: `data/results/checkpoint_selection_2024/next_model_20261222/snpres/`,
+including the original fixed-ensemble scores, seed-inclusive scores/differences,
+per-environment metrics, prediction-validation receipt and bootstrap manifest.
+
+## 2026-12-22 - Crossover transfer investigation and alternative objectives [ITERATE]
+
+**User evidence and preference.** The user reports that previous joint PCC/MSE
+training performed worse, and emphasizes that replacing PCC with MSE does not
+ensure the desired ranking behavior. Treat this as an existing negative result;
+its exact weights/protocol were not recovered in this review. Do not present
+another generic PCC+MSE blend as a new solution. Keep macro environment Pearson
+as the deciding metric while investigating alternative training objectives.
+
+**New investigation: existing checkpoints, no new training.** Reloaded all six
+planted-interaction checkpoints from job 6214293 on CPU, verified predictions
+against their saved files within 3e-6, and swept 801 synthetic environment
+feature values from -1 to +1 for the same 36 genotype feature vectors. Separately
+regressed predictions against the causal first-marker dosage for known/new
+genotypes at each environment. These are controlled synthetic probes; do not
+interpret unsupported environment substitutions on field data as accuracy tests.
+
+The true target is `y = (0.2 + 1.5*e)*g + 0.1*e`, with genetic-effect crossover
+at **e = -0.13333**. The closest training environments on either side are
+**-0.27273 and +0.09091**. Held-out E05 is **-0.09091**, where the true genetic
+effect is weakly positive. Measured zero crossings of the learned genetic-effect
+slope for new genotypes (linear interpolation on the dense grid):
+
+| objective | seed 1 | seed 2 | seed 3 |
+|---|---:|---:|---:|
+| MSE | -0.12791 | -0.13209 | -0.13071 |
+| env-PCC | -0.13043 | -0.02238 | +0.05020 |
+
+Every model has one measured slope crossing in the training bracket. Known
+genotypes have nearly the same crossings as new genotypes, so the failed
+ranking at E05 appears on both genotype groups. This localizes this failure to
+environmental crossover placement; novel genotype identity alone does not
+explain it. These per-seed checkpoint properties are descriptive, not confidence
+intervals for future environments. The original three-seed held-out PCC and its
+environment x seed uncertainty remain the performance evidence above.
+
+**The training criterion leaves the crossover location ambiguous in this toy.**
+Evaluated the analytical family `f_c(g,e) = 1.5*(e-c)*g + 0.1*e`, varying only
+the crossover `c`, on the original training rows. Every `c` strictly inside the
+training bracket gives **training PCC = 1 and zero strict pair-order errors**
+in each training environment. Yet `c=-0.05` or `c=0` gives new-both macro PCC
+**0.5**, whereas the true crossover gives **1**. These are exact properties of
+this noise-free target/family, not results of newly trained alternative models.
+Finite-precision/epsilon terms in the implementation slightly perturb ideal
+correlation invariance without providing meaningful observed gap supervision.
+
+Consequently a different optimizer or a purely ordinal loss cannot make these
+training order labels uniquely identify the correct crossover. Hard pairwise
+logistic/margin losses can change the inductive bias and gradients, but their
+underlying order information still admits the same incorrect boundaries. The
+analytical result supports the earlier magnitude-identification hypothesis in
+this synthetic setting; it does not identify a cause of the production maize
+failure or establish that any proposed loss improves field transfer.
+
+**Objective candidates, in priority order for a bounded follow-up:**
+
+1. **Soft-target pairwise or ListNet-style listwise cross-entropy.** Within each
+   training environment, turn the observed yield gaps/scores into soft targets
+   using one fixed temperature and a training-only global yield scale. Fit the
+   corresponding distribution of predicted score differences. This preserves
+   order and the strength of differences while removing sensitivity to an
+   additive environment mean. Near-equal yields produce weak preferences.
+   Explicitly retain gap information: labels made only from ordinal ranks do
+   not address the demonstrated ambiguity. Such soft preferences are supervision
+   targets, not calibrated biological preference probabilities without a noise
+   model. A ListNet-style KL objective on the analytical family is minimized
+   at the true crossover, unlike ideal per-environment PCC; this is an objective
+   geometry check, not trained performance evidence.
+2. **Within-environment pair-difference Huber.** Compare predicted and observed
+   hybrid yield differences, macro-averaging environments. It supervises genetic
+   contrasts without asking the rank trunk to fit each site's mean yield, and
+   retains relative effect sizes across environments. Its analytical loss also
+   identifies the true crossover. The squared all-pairs version is proportional
+   to environment-centered MSE, so do not claim it is fundamentally unrelated
+   to regression; Huber changes sensitivity to large/noisy gaps. Its benefit
+   over the user's previous mixed loss is untested.
+3. **Hard-label pairwise logistic (RankNet) as a ranking baseline.** It directly
+   penalizes misordered pairs and supplies a useful comparison of optimization
+   behavior. It does not supply the missing observed gap magnitudes and is not
+   a guaranteed solution to the crossover ambiguity. Pairwise ordering and
+   Pearson are different targets; success on one does not establish the other.
+
+Average loss within environments and then across environments, rather than
+letting environments with more pairs dominate. Fix temperature/Huber delta,
+training-only normalization, pair/replicate treatment, seeds, budget and final
+evaluation rule before a trained comparison. Preserve the additive, planted
+interaction and independently shuffled controls and report both PCC and direct
+interaction behavior. Check the learned crossover/effect curve as a mechanism
+diagnostic. A result on the original now-examined toy is development evidence;
+new target functions/crossover locations need their own predeclared controls
+before claiming broad robustness.
+
+Spearman and hinge ranking are already available in `utils/loss.py`; their
+availability is not evidence that they were evaluated successfully. Rank-only
+objectives retain the order-information limitation. Standardizing both targets
+and predictions separately within each environment before squared error gives
+`2*(1-PCC)` (population variance convention), so that transformation does not
+resolve the ambiguity either. Environment-wise CCC is already implemented and
+used by the production calibration path; it is not an unexplored loss family
+and again combines mean/scale agreement with correlation. Avoid a broad loss
+sweep or treating a new objective name as a transfer guarantee.
+
+Primary sources motivating the candidates, without maize-performance claims:
+[RankNet, Burges et al. 2005](https://www.microsoft.com/en-us/research/wp-content/uploads/2005/08/icml_ranking.pdf)
+uses pairwise probabilistic cross-entropy, including soft target probabilities;
+[ListNet, Cao et al. 2007](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/02/tr-2007-40.pdf)
+maps score lists to distributions and fits their cross-entropy. Temperature and
+continuous yield-based target choices here are proposed adaptations.
+
+Artifacts: `data/results/controlled_learning_6214293/transfer_review_20261222/`
+contains `crossover_locations.csv`, dense-grid summaries,
+`analytical_crossover_objective_landscape.csv`, `transfer_failure.png` and a
+source/checkpoint provenance manifest. This review changed documentation only;
+no production objective or model implementation was modified and no alternative
+objective training campaign was launched.
+
+## 2026-12-22 - Alternative-objective controlled comparison [ITERATE: registered before training]
+
+The user authorized implementing and testing every proposed alternative. Work
+is on branch `alternative-objectives`, preserving the earlier diagnostic memory
+changes. Add four isolated objectives through the existing loss builder:
+`envpairsoft`, `envlistnet`, `envpairhuber`, and hard-label control `envpairhard`.
+The existing MSE and env-PCC objectives remain the comparison baselines.
+
+**Protocol fixed before the first full fit.** Reuse data seed **20261221**, the
+original 432 feature-grid rows and five evaluation roles, actual small
+FullTransformer/MoE/shared-feature-affine model, training seeds **1, 2, 3**,
+**400 optimizer steps**, AdamW LR **0.003**, zero weight decay, clip norm 1,
+and final-step evaluation. No dropout, calibration or auxiliary terms. Refit
+only the original training-partition target mean/std for each case and use that
+same scale for every objective. **Temperature=1, Huber delta=1** in those
+training-standardized target units, fixed without a weight/temperature search.
+There are **54 fits**: three cases (additive, planted interaction, independently
+shuffled within role) x six isolated objectives x three training seeds.
+
+Each comparison objective uses all unordered within-environment pairs equally,
+then averages valid environments equally; ListNet instead uses the environment's
+entire score vector. Ties have probability 0.5 for both pairwise probability
+losses. Soft targets are sigmoid(observed gap / temperature); predicted logits
+use the same temperature. ListNet uses softmax targets and log-softmax predictions.
+Huber compares predicted and observed gaps. No held-out or per-environment target
+variance is used to fit a scale. The synthetic data has exactly one row per
+genotype/environment pair. Production replicate handling is not claimed tested
+by this suite.
+
+**Reads/criteria unchanged.** Positive MSE cases require new-both MSE skill >=0.90.
+Every other positive case requires new-both macro env-PCC >=0.90. The interaction
+case additionally requires observed-rectangle contrast PCC >=0.80. Shuffled cases
+trigger investigation only if their new-both PCC interval lower bound exceeds
+0.25. Report all final scores, failures and 1,000 environment x seed bootstrap
+SDs/intervals. Compare paired differences using the same fixed environments and
+matched seed IDs descriptively. Neither a failed criterion nor a particular
+seed may change the budget, checkpoint, threshold or temperature. Rank objectives
+have no yield-scale MSE/contrast error claim.
+
+Fixed-grid genetic-effect curves and crossover locations are mechanism
+diagnostics, never selectors. Reusing the already-examined toy makes this a
+development comparison; a passing result alone does not establish robustness
+to new target functions or future field environments. KEEP an objective for
+further study only if both positive cases pass and its shuffled control has no
+investigation flag; otherwise ITERATE/PARK according to the recorded failure.
+This disposition concerns the synthetic control, not adoption in production.
+
+**Verification plan.** ROCm-loaded baseline: **63 passes, two pre-existing
+dataset failures**, in `logs/alternative_objectives_tests_before.log`. Add
+behavior tests for gap/scale identification, environment-mean invariance, equal
+environment weighting, row permutation, ties, singleton fallback, extreme-logit
+gradients, invalid settings, Huber's centered-MSE identity and control output
+semantics. Run the full suite afterward. Use existing `debug.slurm` for a
+two-step/one-seed GPU integration smoke of the four new objectives, then the
+unchanged full 54-fit protocol. Smoke learning criteria are not performance
+evidence. Do not launch a full maize training campaign from these toy results.
+
+**Implementation and functional verification.** All four objectives are exposed
+by `utils/loss.py:build_loss`, the normal training CLI and controlled-learning
+path. Temperature/delta are recorded in training/checkpoint configuration.
+The controlled runner also saves training objective values, per-environment
+scores and fixed-grid causal-effect curves/crossovers. No production recipe
+default was changed. ROCm-loaded unit suite: **72 passes and the same two
+pre-existing failures**, `logs/alternative_objectives_tests_after_verified.log`.
+The first post-change run caught a broadcast shape mismatch in newly added MSE
+objective-value logging; fixed before GPU submission and covered by a numeric
+prediction/metric agreement assertion. The optimizer's training MSE was not
+affected. The verified run has only the existing scalar-conversion warning.
+
+GPU smoke **6217149 COMPLETED, exit 0:0, in 49s**: all twelve fits (four new
+objectives x three cases x one seed), exactly two steps each. All checkpoints
+reload on CPU; maximum GPU/CPU prediction difference **7.45e-8**. Independent
+NumPy recomputation of the four losses on saved training predictions agrees
+with GPU logs within **2.39e-7**. Verified fixed features/roles, training-only
+normalization, loss settings, omitted rank-only error claims, saved crossover
+curves and unchanged submitted source hashes. Receipt:
+`logs/alternative_objectives_smoke_6217149_validation.json`.
+
+Full registered job **6217166**, `objective-controls`, submitted through existing
+`debug.slurm`, one node/one GPU task, 15-minute allocation, with all six
+objectives, seeds 1-3, 400 steps and temperature/delta 1. Submission receipt
+and source hashes: `logs/alternative_objectives_submission_6217166.json`.
+Output: `data/results/controlled_learning_6217166/`. Criteria, seeds and budget
+are unchanged from the registration above.
+
+### Full comparison outcome, 2026-12-22 [KEEP three alternatives for further study]
+
+Job **6217166 COMPLETED, exit 0:0, in 6m13s**. All **54 fits** finished exactly
+400 steps, with the registered data, training seeds, optimizer and temperature/
+delta settings. No thresholds, budgets or checkpoint choices changed after
+seeing results. Scores below are new-genotype/new-environment macro env-PCC,
+mean +/- environment x training-seed bootstrap SD (three seeds, 1,000 draws,
+four held-out environments):
+
+| objective | additive | planted interaction | independently shuffled | disposition on this control |
+|---|---:|---:|---:|---|
+| MSE baseline | 0.99990 +/- 0.00005 | 0.99816 +/- 0.00145 | +0.04796 +/- 0.18173 | KEEP attainability reference |
+| env-PCC baseline | 0.99980 +/- 0.00007 | 0.66814 +/- 0.33756 | -0.02224 +/- 0.11150 | PARK as a solution to this failure; retain baseline |
+| soft-target pairwise CE (`envpairsoft`) | 0.99980 +/- 0.00015 | 0.99114 +/- 0.00941 | -0.11216 +/- 0.12197 | KEEP for further study |
+| ListNet-style CE (`envlistnet`) | 0.99985 +/- 0.00010 | 0.99886 +/- 0.00062 | -0.10734 +/- 0.13101 | KEEP for further study |
+| pair-difference Huber (`envpairhuber`) | 0.99991 +/- 0.00006 | 0.99306 +/- 0.00743 | -0.13072 +/- 0.12625 | KEEP for further study |
+| hard-label pairwise CE (`envpairhard`) | 0.99993 +/- 0.00005 | 0.66670 +/- 0.30179 | -0.13090 +/- 0.13200 | PARK as a solution to this failure |
+
+All six additive controls pass. MSE and the three magnitude-sensitive
+alternatives pass both positive controls; env-PCC and hard-label pairwise fail
+the predeclared interaction new-both PCC criterion. No shuffled control triggers
+the predeclared investigation threshold, and all shuffled PCC intervals include
+zero. This is compatible with the null; it is not proof against every leakage
+mechanism. The original MSE baseline is reproduced exactly on this score; the
+env-PCC baseline reproduces its transfer failure with small numerical trajectory
+variation. As in the original suite, MSE is a global row-mean baseline. The new
+comparison losses and env-PCC macro-average environments; the generic
+`comparison_policy` metadata describes the new comparison objectives.
+
+On the interaction target, direct contrast PCC is **0.99926 +/- 0.00041** for
+soft pairwise, **0.99789 +/- 0.00307** for ListNet, and
+**0.99928 +/- 0.00073** for pair Huber; all exceed the registered 0.80 gate.
+However, env-PCC and hard pairwise also have contrast PCC point estimates
+0.88433 +/- 0.43530 and 0.92293 +/- 0.24599 despite poor ordinary held-out PCC.
+Keep both criteria: difference-of-differences removes the genotype main effect,
+which is needed to locate a ranking crossover. Direct interaction correlation
+alone cannot certify correct within-environment rankings.
+
+**Mechanism read.** E05's new-genotype PCC is positive for every seed of all
+three alternatives (soft pairwise 0.92677/0.96853/0.99912; ListNet
+0.99506/0.99805/0.99853; pair Huber 0.98706/0.93951/0.99276). Env-PCC seeds
+2/3 are -0.98288/-0.99874; hard pairwise seeds 2/3 are -0.21054/-0.95481.
+ListNet has the highest point PCC among the alternatives; this is not an
+established ranking of their generalization ability. Paired differences versus
+MSE all have intervals containing zero, and the few-environment paired intervals
+versus env-PCC also include zero. Do not replace these intervals with claims of
+statistical superiority based solely on the large mean difference.
+
+**Passing the held-out rows does not recover the whole unseen response curve.**
+The true crossover is -0.13333. Pair Huber's new-genotype crossings are
+**-0.13038/-0.13386/-0.12913**, closest as a group to the true value. ListNet's
+are **-0.16020/-0.13952/-0.17695**, although its held-out PCC is highest.
+Soft pairwise seeds 2/3 cross at -0.13514/-0.13807; seed 1 has **three** measured
+crossings (-0.14800, -0.12846, -0.11441), reflecting a local discontinuity in
+the learned effect curve. The failure is improved on the observed test design,
+not eliminated for arbitrary unobserved environments. Preserve these curves
+and multiple crossings in the report rather than selecting one preferred root.
+
+**Independent verification and numerical limits.** All 54 checkpoints contain
+finite state, correct step counts and loss settings. Canonical features, roles,
+training-only normalization and all 17 learning observations per fit are intact.
+Every saved per-environment PCC reconstructs from predictions within 1e-10;
+all eighteen outcome statuses were independently reproduced. New-objective
+losses recomputed in NumPy match GPU logs within **2.80e-7**. All rank-objective
+MSE and contrast-error fields remain blank. Submitted source hashes are unchanged.
+
+All models reload on CPU. **50/54** satisfy the initial absolute prediction
+tolerance of 2e-5. Four hard-pairwise fits exceed it (maximum about **2.00e-4**);
+these remain explicit numerical flags, not silently widened passing tolerances.
+Rescoring the hard-pairwise CPU predictions preserves its PASS/FAIL/null
+dispositions; interaction PCC is 0.666706 versus GPU 0.666703. Separately, the
+existing env-PCC baseline's FP32 sufficient-statistic loss differs from the
+float64 PCC calculation on shuffled fits by up to **2.93e-4**. This baseline
+precision/stabilization read is recorded separately from new-loss verification;
+its implementation was not changed. Performance tables use the original GPU
+predictions and the shared scorer, not CPU reload substitutions.
+
+**Guidance.** KEEP `envpairsoft`, `envlistnet` and `envpairhuber` as implemented
+candidates for subsequent controlled study. Hard-label ranking alone did not
+resolve this crossover failure. Retain ListNet's distributional objective and
+pair Huber's effect-curve fidelity as distinct promising reads; do not select a
+production loss from this single already-examined noise-free target. A broader
+test should predeclare new crossover locations/functions and phenotype noise
+before examining their outcomes. No full maize objective campaign was launched,
+no 2024/field labels were read for these controls, and no production loss default
+was changed.
+
+Full results: `data/results/controlled_learning_6217166/`, including
+`comparison_summary.csv`, `per_seed_scores.csv`, `paired_objective_differences.csv`,
+`dispositions.csv`, `objective_comparison.png`, `effect_curve_comparison.png`,
+all raw predictions/checkpoints and numerical-check receipts. The paired
+diagnostic uses 1,000 draws, seed 0, shared environments and matched training
+seed IDs. Full validation: `logs/alternative_objectives_6217166_validation.json`;
+run/analysis limits: `comparison_manifest.json`. Unit result remains **72 passes,
+the same two pre-existing dataset failures**; no further loss/model/data code
+was changed after that verified test run.
+
+## 2026-12-22 - Full 2024 objective comparison [ITERATE: registered before submission]
+
+**Authorization.** The user now explicitly requested testing the promising
+objectives on the 2024 development benchmark. This authorizes the maize campaign
+below; the earlier statement that no field campaign had been launched describes
+the preceding synthetic-only work. Test `envpairsoft`, `envlistnet` and
+`envpairhuber`; the hard-label control failed the synthetic transfer test and is
+not promoted in this campaign.
+
+**Fixed design.** Three training seeds **1-3 per objective**, nine full fits.
+Use the original shared SNP tokenizer, standard FullTransformer/MoE trunk,
+2014-2023 full training data, raw-yield calibration targets, original regularizer/
+calibration schedules, GBS **8192**, LR **1e-4**, four nodes/32 GPU ranks,
+microbatch **256**, dropout **0.15**, **401 epochs**, and the registered
+checkpoints **25-400 every 25 epochs**. Auxiliary traits, parent tokens and the
+Wide & Deep path remain disabled. Change only the primary rank objective
+relative to control **6156679**, not the SNP representation or regularizers.
+The environmental contrastive term, MoE load balancing, positive-scale affine
+calibration and its scheduled gradient contribution retain the control settings.
+LEO is an in-sample monitor under FULL_DATA=True and does not choose checkpoints.
+
+**Objective units and sampler integration.** Fit one population target SD on
+the actual training partition only. Inside each comparison objective divide
+both predictions and targets by that same SD; use **temperature=1 and Huber
+delta=1** in the resulting units. Do not standardize environments independently.
+This carries over the synthetic objective definitions while preserving raw-yield
+units for model outputs and calibration. Persist the resolved SD in checkpoints
+and W&B configuration. The direct loss builder still defaults to scale 1;
+normal training resolves the training-only scale unless explicitly overridden.
+Extend the trainer's environment-stratified sampler gate to all environment
+objectives: it previously checked only the literal envpcc loss name. All three
+candidates must use the same 32-row environment chunks as the control. Training
+losses operate on the original plot rows, including replicates, just as the
+control does; this is not a simultaneous training-aggregation ablation. The
+shared evaluation scorer continues to average observed hybrid/environment pairs.
+
+**Read fixed before training.** Equal-weight average of within-environment
+z-scored predictions over all sixteen checkpoints and all three seeds.
+Standalone comparisons use control 6156679 seeds 1-3. The current ranking
+incumbent is the five-seed control/five-seed Wide & Deep equal blend,
+**0.4209847891** macro env-PCC. Also test global candidate weights
+**{0, 0.1, 0.25, 0.5}** against that same incumbent. No family-specific weight
+or checkpoint search is authorized by this registration. Primary metric:
+all-row 2024 macro env-PCC. New/known-hybrid scores and genetic-interaction
+diagnostics are explanatory reads.
+
+Use **10,000 environment x independently resampled recipe-seed bootstrap draws,
+seed 0**, sharing environment draws and recomputing recipe/incumbent prediction
+normalizations after seed resampling. Report seed variation and mean +/-
+bootstrap SD plus 95% intervals. **KEEP for ranking study** requires a standalone
+or registered ensemble increment over the incumbent of at least **+0.003** with
+a positive paired 95% interval. **CUT** if the standalone model loses to matched
+control and no positive candidate weight improves the incumbent's point score;
+otherwise **ITERATE**. These are conditional development dispositions, not
+selection-adjusted evidence across the three objectives/weight grid. Retain the
+incumbent unless a registered comparison meets the gate. Report raw epoch-400
+env-MSE separately against matched control; a normalized rank ensemble has no
+yield-scale calibration claim. A ranking KEEP is not a joint ranking/calibration
+adoption decision.
+
+**Execution/verification.** Extend existing `selection_free.slurm` rather than
+adding launchers. First exercise each objective through the full-feature DDP
+pipeline on one node/eight ranks, three epochs and checkpoints 1/2. These
+functional smokes use GBS 2048, short calibration start/ramp/detach schedules
+and offline W&B so both ranking and raw-scale calibration paths execute. Their
+2024 outputs check finite evaluation only and do not choose temperature,
+schedule or production checkpoints. Then launch the three four-node jobs from
+one immutable source snapshot. Each full job automatically evaluates every
+registered checkpoint and runs the existing checkpoint averaging script with
+seed-inclusive incumbent comparisons. Source, scale, sampler, saved-config
+restoration, checkpoint coverage and analysis arithmetic must be verified.
+Baseline unit suite before integration: **72 passes, the same two pre-existing
+dataset failures**, `logs/objectives_2024_tests_before.log`.
+
+The 2024 outcomes will guide development as requested; they remain retrospective.
+No untouched generalization claim or historical transfer measurement follows
+from this campaign. Do not extend budgets or tune losses/temperatures after a
+poor 2024 read; a subsequent change needs its own explicit experiment record.
+
+**Integration checks.** Full unit suite now has **77 passes and the same two
+pre-existing dataset failures**, `logs/objectives_2024_tests_after.log`.
+New tests verify global-unit equivalence, training-only population-SD resolution,
+sampler eligibility for comparison losses, full-environment normalization when
+scoring new/known subsets, and missing-prediction rejection. The automatic
+analysis was exercised on already-examined job 6214071, using only 128 draws for
+functional verification: all/new/known candidate, matched-control, incumbent
+and positive-weight point scores reproduce the prior independent analysis
+within 1e-10, 96 candidate/control raw prediction files align, and zero-weight
+paired point/interval/SD are zero within 1e-12. Receipt:
+`logs/objective_analysis_smoke_validation.json`. Production analysis retains
+10,000 draws; the functional intervals are not experimental evidence.
+
+The training-only raw-yield population SD independently checks as
+**3.1289295679943887 Mg/ha** on **143,050** 2014-2023 rows. The first maize DDP
+smoke, soft pairwise **6217343**, completed exit 0:0 in **7m27s**. Both saved
+checkpoints reload/evaluate on GPU, all 9,486 physical 2024 rows/labels agree
+with the canonical control, and rank/total per-environment PCC differs by at
+most **5.68e-8**. The resolved training scale matches within 1e-12, the objective
+monitor decreases and calibration-head parameters update. Receipt:
+`logs/objectives_2024_smoke_6217343_validation.json`.
+
+The debug QoS permits only one submitted job per user, so smoke jobs run
+sequentially. ListNet smoke **6217399** is next; pair Huber follows it. Each full
+objective job may start after its own smoke passes, while the other independent
+smokes continue. All full runs will use the same immutable source snapshot.

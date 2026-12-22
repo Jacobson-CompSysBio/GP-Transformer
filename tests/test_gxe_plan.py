@@ -527,6 +527,155 @@ class WandbCheckpointScoreTests(unittest.TestCase):
 
 @unittest.skipIf(not HAS_LOSS_RUNTIME, "torch/torchsort are required for loss tests")
 class LossBehaviorTests(unittest.TestCase):
+    def test_all_comparison_objectives_request_environment_groups(self):
+        from utils.loss import uses_environment_loss, ENV_RANKING_OBJECTIVES
+
+        for name in (*ENV_RANKING_OBJECTIVES, "envpcc", "mse+envpairsoft"):
+            self.assertTrue(uses_environment_loss(name))
+        self.assertFalse(uses_environment_loss("mse+pcc"))
+
+    def test_comparison_scale_uses_one_training_population_sd(self):
+        import numpy as np
+        from utils.loss import ranking_loss_scale
+
+        training = np.array([1., 2., 4., 9.])
+        self.assertAlmostEqual(ranking_loss_scale("envpairsoft", training), training.std(ddof=0))
+        self.assertEqual(ranking_loss_scale("envpcc", training), 1.)
+        self.assertEqual(ranking_loss_scale("envpairsoft", training, explicit=2.), 2.)
+        for value in (0., -1., float('nan'), float('inf')):
+            with self.assertRaises(ValueError):
+                ranking_loss_scale("envpairsoft", training, explicit=value)
+        with self.assertRaises(ValueError):
+            ranking_loss_scale("envpairhuber", [1., 1.])
+
+    def test_comparison_losses_match_global_rescaling_without_changing_output_units(self):
+        import torch
+        from utils.loss import build_loss, ENV_RANKING_OBJECTIVES
+
+        target = torch.tensor([-1., 0., 2., .2, -.5, 1.])
+        pred = torch.tensor([-.7, .1, 1.2, 1., -.3, .2])
+        env = torch.tensor([0, 0, 0, 4, 4, 4])
+        for name in ENV_RANKING_OBJECTIVES:
+            with self.subTest(objective=name):
+                normalized, _ = build_loss(name)(pred, target, env)
+                raw_pred = (3 * pred + 11).requires_grad_()
+                scaled, _ = build_loss(name, ranking_target_scale=3.)(raw_pred, 3 * target + 11, env)
+                self.assertAlmostEqual(normalized.item(), scaled.item(), places=6)
+                scaled.backward()
+                self.assertTrue(torch.isfinite(raw_pred.grad).all())
+
+    def test_gap_objectives_identify_scale_and_ignore_environment_means(self):
+        import torch
+        from utils.loss import build_loss
+
+        env = torch.tensor([0, 0, 0, 3, 3, 3])
+        target = torch.tensor([-1., 0., 1., -2., 0., 2.], requires_grad=True)
+        shift = torch.tensor([4., 4., 4., -3., -3., -3.])
+        for name in ("envpairsoft", "envlistnet", "envpairhuber"):
+            with self.subTest(objective=name):
+                fn = build_loss(name)
+                pred = (target.detach() + shift).requires_grad_()
+                best, _ = fn(pred, target, env)
+                wrong, _ = fn(2 * target.detach() + shift, target, env)
+                self.assertGreater(wrong.item(), best.item() + .01)
+                best.backward()
+                self.assertLess(pred.grad.abs().max().item(), 1e-6)
+                self.assertIsNone(target.grad)
+
+    def test_ranking_losses_macro_average_environments_and_ignore_singletons(self):
+        import torch
+        from utils.loss import build_loss, ENV_RANKING_OBJECTIVES
+
+        pred = torch.tensor([-.8, .5, 2., -.3, .2, .4, 1.2, 100.])
+        target = torch.tensor([0., 1., -1., 0., 1., 2., 3., -100.])
+        env = torch.tensor([2, 2, 7, 7, 7, 7, 7, 10])
+        for name in ENV_RANKING_OBJECTIVES:
+            with self.subTest(objective=name):
+                fn = build_loss(name)
+                combined, _ = fn(pred, target, env)
+                a, _ = fn(pred[:2], target[:2], env[:2])
+                b, _ = fn(pred[2:7], target[2:7], env[2:7])
+                self.assertAlmostEqual(combined.item(), ((a + b) / 2).item(), places=6)
+
+    def test_ranking_losses_are_row_order_and_environment_shift_invariant(self):
+        import torch
+        from utils.loss import build_loss, ENV_RANKING_OBJECTIVES
+
+        pred = torch.tensor([-.7, .1, 1.2, 1., -.3, .2])
+        target = torch.tensor([-1., 0., 2., .2, -.5, 1.])
+        env = torch.tensor([0, 0, 0, 4, 4, 4])
+        order = torch.tensor([4, 0, 2, 5, 3, 1])
+        p_shift = torch.tensor([3., 3., 3., -2., -2., -2.])
+        t_shift = torch.tensor([-2., -2., -2., 5., 5., 5.])
+        for name in ENV_RANKING_OBJECTIVES:
+            with self.subTest(objective=name):
+                fn = build_loss(name)
+                original, _ = fn(pred, target, env)
+                shifted, _ = fn((pred + p_shift)[order], (target + t_shift)[order], env[order])
+                self.assertAlmostEqual(original.item(), shifted.item(), places=6)
+
+    def test_hard_pairwise_prefers_correct_order_and_ties_pull_scores_together(self):
+        import torch
+        from utils.loss import build_loss, ENV_RANKING_OBJECTIVES
+
+        fn = build_loss("envpairhard")
+        target = torch.tensor([-1., 0., 1.])
+        forward, _ = fn(target, target, torch.zeros(3, dtype=torch.long))
+        reverse, _ = fn(-target, target, torch.zeros(3, dtype=torch.long))
+        self.assertLess(forward.item(), reverse.item())
+        for name in ENV_RANKING_OBJECTIVES:
+            with self.subTest(objective=name):
+                pred = torch.tensor([-1., 1.], requires_grad=True)
+                loss, _ = build_loss(name)(pred, torch.zeros(2), torch.zeros(2, dtype=torch.long))
+                loss.backward()
+                self.assertLess(pred.grad[0].item(), 0)
+                self.assertGreater(pred.grad[1].item(), 0)
+
+    def test_ranking_losses_return_differentiable_zero_for_all_singletons(self):
+        import torch
+        from utils.loss import build_loss, ENV_RANKING_OBJECTIVES
+
+        for name in ENV_RANKING_OBJECTIVES:
+            with self.subTest(objective=name):
+                pred = torch.tensor([-1., 1.], requires_grad=True)
+                loss, _ = build_loss(name)(pred, torch.zeros(2), torch.tensor([0, 1]))
+                loss.backward()
+                self.assertEqual(loss.item(), 0)
+                self.assertTrue(torch.equal(pred.grad, torch.zeros(2)))
+
+    def test_ranking_losses_have_finite_extreme_logit_gradients(self):
+        import torch
+        from utils.loss import build_loss, ENV_RANKING_OBJECTIVES
+
+        for name in ENV_RANKING_OBJECTIVES:
+            with self.subTest(objective=name):
+                pred = torch.tensor([1e4, -1e4], requires_grad=True)
+                loss, _ = build_loss(name)(pred, torch.tensor([-1e3, 1e3]), torch.zeros(2, dtype=torch.long))
+                loss.backward()
+                self.assertTrue(torch.isfinite(loss))
+                self.assertTrue(torch.isfinite(pred.grad).all())
+
+    def test_pair_huber_matches_centered_squared_error_in_quadratic_region(self):
+        import torch
+        from utils.loss import build_loss
+
+        target = torch.tensor([-1., 0., .5, 1.])
+        pred = target + torch.tensor([.1, .2, -.1, 0.]) + 3.
+        loss, _ = build_loss("envpairhuber")(pred, target, torch.zeros(4, dtype=torch.long))
+        residual = pred - target
+        expected = 4 / 3 * ((residual - residual.mean()) ** 2).mean()
+        self.assertAlmostEqual(loss.item(), expected.item(), places=6)
+
+    def test_ranking_losses_reject_invalid_temperature_and_huber_delta(self):
+        from utils.loss import build_loss
+
+        for value in (0., -1., float("inf"), float("nan")):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    build_loss("envpairsoft", ranking_temperature=value)
+                with self.assertRaises(ValueError):
+                    build_loss("envpairhuber", pair_huber_delta=value)
+
     def test_xi_loss_fails_fast_until_implemented(self):
         from utils.loss import build_loss
 

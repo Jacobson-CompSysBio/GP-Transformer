@@ -13,7 +13,9 @@ reference baselines, and paired with ridge + het and, if given, with another job
     python scripts/average_checkpoints.py --job <job> --folds fwd_2018 fwd_2020 fwd_2022 [--control-job <job>]
 
 On the folds, differences are also averaged over folds: the mean's interval averages each fold's
-bootstrap draws. Reading 2024 here is reporting: never use it to choose a recipe.
+bootstrap draws. The original score intervals condition on the trained ensemble.
+--incumbent-jobs adds seed-resampled ensemble comparisons and fixed candidate weights.
+Choices guided by 2024 are retrospective development and must be disclosed.
 """
 
 from __future__ import annotations
@@ -30,7 +32,8 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from utils.provenance import git_state, invocation, utc_now, write_json  # noqa: E402
-from utils.scoring import ModelRuns, align_predictions, build_truth, paired_difference, read_id_env, summarize_model  # noqa: E402
+from utils.scoring import (ModelRuns, align_predictions, build_truth, paired_difference, read_id_env,
+                           summarize_model, per_env_table, macro_mean)  # noqa: E402
 
 RESULTS = REPO / "data" / "results"
 EPOCHS = list(range(25, 401, 25))
@@ -104,6 +107,112 @@ def averages(job: str, seeds: list[int], epochs: list[int], fold: str | None) ->
     return zscore_average(list(frames.values())), per_seed
 
 
+def ensemble_comparison(truth, recipes, candidate, control, matched_seeds, incumbents, *,
+                        weights=(0., .1, .25, .5), n_boot=10_000, seed=0):
+    """Recompute rank ensembles after resampling recipe seeds and environments.
+
+    Exact centered prediction moments avoid materializing one prediction vector
+    per bootstrap draw. Normalizations always use each full environment, even
+    when the score uses only new or known hybrids.
+    """
+    pairs = truth.groupby(["Env", "Hybrid"], as_index=False).agg(
+        Actual=("Actual", "mean"), novel_hybrid=("novel_hybrid", "first"))
+    index = pd.MultiIndex.from_frame(pairs[["Env", "Hybrid"]])
+    columns, offsets, recipe_seeds = [], {}, {}
+    rng = np.random.default_rng(seed)
+    for name, frames in recipes.items():
+        recipe_seeds[name] = list(frames)
+        offsets[name] = list(range(len(columns), len(columns) + len(frames)))
+        for frame in frames.values():
+            values = frame.groupby(["Env", "Hybrid"]).Pred.mean().reindex(index).to_numpy()
+            if not np.isfinite(values).all():
+                raise ValueError(f"{name}: incomplete or nonfinite seed-average predictions")
+            columns.append(values)
+    x = np.column_stack(columns)
+    environments = sorted(pairs.Env.unique())
+    n_features, n_draws = x.shape[1], n_boot + 1
+
+    def seed_weights(indices):
+        n = len(indices)
+        picks = rng.integers(0, n, size=(n_boot, n))
+        counts = np.stack([(picks == j).sum(axis=1) for j in range(n)], axis=1) / n
+        result = np.zeros((n_draws, n_features))
+        result[:, indices] = np.vstack([np.full(n, 1 / n), counts])
+        return result
+
+    draws = {name: seed_weights(indices) for name, indices in offsets.items()}
+    matched_indices = [offsets[control][recipe_seeds[control].index(s)] for s in matched_seeds]
+    matched = seed_weights(matched_indices)
+    names = [candidate, "matched_control", "incumbent", *[f"blend_w{w:g}" for w in weights]]
+    coefficients = {name: np.zeros((n_draws, len(environments), n_features)) for name in names}
+    for e, env in enumerate(environments):
+        values = x[pairs.Env.eq(env).to_numpy()]
+        covariance = np.cov(values, rowvar=False, ddof=1)
+
+        def sd(w):
+            return np.sqrt(np.maximum(np.einsum('di,ij,dj->d', w, covariance, w, optimize=True), 1e-30))
+
+        incumbent = sum(draws[name] / sd(draws[name])[:, None] for name in incumbents) / len(incumbents)
+        coefficients[candidate][:, e] = draws[candidate]
+        coefficients["matched_control"][:, e] = matched
+        coefficients["incumbent"][:, e] = incumbent
+        for weight in weights:
+            coefficients[f"blend_w{weight:g}"][:, e] = (
+                (1 - weight) * incumbent / sd(incumbent)[:, None]
+                + weight * draws[candidate] / sd(draws[candidate])[:, None])
+
+    scores, differences, details = [], [], []
+    max_error = 0.
+    for subset in ("all", "new", "known"):
+        mask = (np.ones(len(pairs), dtype=bool) if subset == "all"
+                else pairs.novel_hybrid.to_numpy() == (subset == "new"))
+        included, covariances, cov_y, var_y = [], [], [], []
+        for e, env in enumerate(environments):
+            selected = mask & pairs.Env.eq(env).to_numpy()
+            if not selected.any():
+                continue
+            a, y = x[selected], pairs.Actual.to_numpy()[selected]
+            a, y = a - a.mean(axis=0), y - y.mean()
+            included.append(e)
+            covariances.append(a.T @ a / len(y))
+            cov_y.append(a.T @ y / len(y))
+            var_y.append(np.mean(y * y))
+        covariances, cov_y, var_y = np.stack(covariances), np.stack(cov_y), np.asarray(var_y)
+        env_draws = rng.integers(0, len(included), size=(n_boot, len(included)))
+        summaries = {}
+        for name, full in coefficients.items():
+            w = full[:, included]
+            numerator = np.einsum('dek,ek->de', w, cov_y, optimize=True)
+            variance = np.einsum('dek,ekl,del->de', w, covariances, w, optimize=True)
+            r = numerator / np.sqrt(np.maximum(variance * var_y[None, :], 1e-30))
+            samples = r[1:][np.arange(n_boot)[:, None], env_draws].mean(axis=1)
+            point = float(r[0].mean())
+            summaries[name] = point, samples
+            scores.append({"model": name, "subset": subset, "env_pcc": point,
+                           "bootstrap_sd": float(samples.std(ddof=1)),
+                           "lo": float(np.quantile(samples, .025)), "hi": float(np.quantile(samples, .975))})
+            predictions = np.empty(len(pairs))
+            for e, env in enumerate(environments):
+                take = pairs.Env.eq(env).to_numpy()
+                predictions[take] = x[take] @ full[0, e]
+            direct = macro_mean(per_env_table(pairs.loc[mask].assign(Pred=predictions[mask]), rank_only=True).pcc.to_numpy())
+            max_error = max(max_error, abs(direct - point))
+            if abs(direct - point) > 1e-10:
+                raise RuntimeError(f"{name}/{subset}: ensemble moments disagree with shared scorer")
+            details.extend({"model": name, "subset": subset, "Env": environments[e], "pcc": float(value)}
+                           for e, value in zip(included, r[0]))
+        comparisons = [(candidate, "matched_control"), (candidate, "incumbent")]
+        comparisons += [(f"blend_w{w:g}", "incumbent") for w in weights]
+        for name, reference in comparisons:
+            value, samples = summaries[name]
+            ref_value, ref_samples = summaries[reference]
+            delta = samples - ref_samples
+            differences.append({"model": name, "reference": reference, "subset": subset,
+                                "difference": value - ref_value, "bootstrap_sd": float(delta.std(ddof=1)),
+                                "lo": float(np.quantile(delta, .025)), "hi": float(np.quantile(delta, .975))})
+    return pd.DataFrame(scores), pd.DataFrame(differences), pd.DataFrame(details), max_error
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--job", required=True, help="selection_free.slurm job whose runs are averaged")
@@ -115,7 +224,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--n-boot", type=int, default=10_000)
     parser.add_argument("--seed", type=int, default=0, help="bootstrap seed")
     parser.add_argument("--output-dir")
+    parser.add_argument("--incumbent-jobs", nargs="+",
+                        help="Also recompute an equal-weight blend of these recipe ensembles with seed uncertainty.")
+    parser.add_argument("--incumbent-seeds", type=int, nargs="+", default=[1, 2, 3, 4, 5])
+    parser.add_argument("--candidate-weights", type=float, nargs="+", default=[0., .1, .25, .5])
     args = parser.parse_args(argv)
+    if args.incumbent_jobs and (args.folds or not args.control_job or args.job in args.incumbent_jobs):
+        parser.error("--incumbent-jobs requires 2024 scoring, --control-job, and a separate candidate")
+    if any(not 0 <= w <= 1 for w in args.candidate_weights):
+        parser.error("candidate weights must be between zero and one")
 
     data_dir = Path(args.data_dir)
     sets = args.folds or [None]
@@ -179,6 +296,69 @@ def main(argv: list[str] | None = None) -> int:
         "runs": {f"{job}_s{seed}{'_' + f if f else ''}": run_dir(job, seed, f).name
                  for job in filter(None, (args.job, args.control_job)) for seed in args.seeds for f in sets},
     })
+
+    if args.incumbent_jobs:
+        truth = truth_rows(data_dir, None)
+        recipes = {args.job: averages(args.job, args.seeds, args.epochs, None)[1]}
+        for job in dict.fromkeys([args.control_job, *args.incumbent_jobs]):
+            seeds = list(dict.fromkeys([*args.incumbent_seeds, *args.seeds]))
+            recipes[job] = averages(job, seeds, args.epochs, None)[1]
+        for job, frames in recipes.items():
+            for seed, frame in frames.items():
+                frame.to_csv(out / "averages" / f"2024_j{job}_s{seed}.csv.gz", index=False)
+        ensemble_scores, ensemble_paired, per_env, error = ensemble_comparison(
+            truth, recipes, args.job, args.control_job, args.seeds, args.incumbent_jobs,
+            weights=args.candidate_weights, n_boot=args.n_boot, seed=args.seed)
+        ensemble_scores.to_csv(out / "ensemble_env_seed_scores.csv", index=False)
+        for model, legacy in ((args.job, name), ("matched_control", control)):
+            for subset in SUBSETS:
+                old = scores.loc[scores.model.eq(legacy) & scores.subset.eq(subset), "env_pcc"].iloc[0]
+                new = ensemble_scores.loc[ensemble_scores.model.eq(model) & ensemble_scores.subset.eq(subset), "env_pcc"].iloc[0]
+                if abs(old - new) > 1e-10:
+                    raise RuntimeError(f"{model}/{subset}: fixed checkpoint averages disagree")
+        ensemble_paired.to_csv(out / "ensemble_env_seed_paired.csv", index=False)
+        per_env.to_csv(out / "ensemble_per_env.csv", index=False)
+        validation, raw_scores = [], []
+        for job in (args.job, args.control_job):
+            raw = []
+            for seed in args.seeds:
+                for epoch in args.epochs:
+                    path = prediction_file(run_dir(job, seed, None), epoch, None)
+                    frame = align_predictions(truth, pd.read_csv(path), source=str(path))
+                    validation.append({"job": job, "seed": seed, "epoch": epoch, "rows": len(frame),
+                                       "finite": bool(np.isfinite(frame.Pred).all())})
+                    if epoch == 400:
+                        raw.append(frame)
+            if raw:
+                result, _ = summarize_model(ModelRuns(f"j{job}", raw, list(map(str, args.seeds))), **boot)
+                result["env_mse_seed_sd"] = float(np.std([per_env_table(f).mse.mean() for f in raw], ddof=1))
+                raw_scores.append(result)
+        pd.DataFrame(validation).to_csv(out / "prediction_validation.csv", index=False)
+        pd.DataFrame(raw_scores).to_csv(out / "raw_epoch400_scores.csv", index=False)
+        all_rows = ensemble_paired[ensemble_paired.subset.eq("all")]
+        standalone = all_rows[all_rows.model.eq(args.job) & all_rows.reference.eq("incumbent")].iloc[0]
+        matched = all_rows[all_rows.model.eq(args.job) & all_rows.reference.eq("matched_control")].iloc[0]
+        positive = all_rows[all_rows.model.isin([f"blend_w{w:g}" for w in args.candidate_weights if w > 0])]
+        keep = bool((standalone.difference >= .003 and standalone.lo > 0)
+                    or ((positive.difference >= .003) & (positive.lo > 0)).any())
+        cut = bool(matched.difference < 0 and positive.difference.le(0).all())
+        disposition = "KEEP" if keep else "CUT" if cut else "ITERATE"
+        write_json(out / "ensemble_bootstrap_manifest.json", {
+            "created_utc": utc_now(), "candidate": args.job, "control": args.control_job,
+            "incumbents": args.incumbent_jobs, "candidate_seeds": args.seeds,
+            "incumbent_seeds": args.incumbent_seeds, "epochs": args.epochs,
+            "candidate_weights": args.candidate_weights, "n_boot": args.n_boot, "seed": args.seed,
+            "bootstrap": "shared environment draws; independently resampled training seeds within recipes; "
+                         "recompute every recipe and incumbent normalization from exact centered moments",
+            "matched_control": "candidate seeds only; independently resampled from incumbent-control seed draws",
+            "shared_scorer_max_error": error, "rank_only": True, "disposition": disposition,
+            "keep_rule": "all-row increment over incumbent >=0.003 with positive paired 95% interval, standalone or ensemble",
+            "calibration": "raw epoch-400 descriptive check only; rank-normalized ensemble has no yield-scale MSE",
+            "limits": "retrospective 2024 development; conditional on objective/weight search, not selection adjusted",
+        })
+        print("\n== seed-inclusive ensemble differences ==")
+        print(ensemble_paired.to_string(index=False))
+        print(f"[DISPOSITION] {disposition} for ranking study; calibration assessed separately")
 
     pd.set_option("display.width", 200)
     print("\n== macro env-PCC [95% environment bootstrap] ==")

@@ -39,6 +39,48 @@ ACTUAL = {"E1_2024": [1.0, 2.0, 3.0, 4.0], "E2_2024": [4.0, 3.0, 5.0, 1.0], "E3_
 
 
 class ScoringTests(unittest.TestCase):
+    def test_seed_bootstrap_blends_reconstruct_full_environment_normalization_on_subsets(self):
+        from scripts.average_checkpoints import ensemble_comparison, zscore_average, on_rows
+
+        truth = _frame(ACTUAL, ACTUAL).drop(columns='Pred')
+        truth['novel_hybrid'] = truth.Hybrid.isin(['H0/T', 'H2/T'])
+        recipes = {}
+        for recipe, factor in [('candidate', .17), ('control', -.13), ('wide', .31)]:
+            recipes[recipe] = {}
+            for seed in [1, 2, 3]:
+                f = truth[['Env', 'Hybrid']].copy()
+                f['Pred'] = truth.Actual + factor * seed * np.sin(np.arange(len(f)) + seed)
+                recipes[recipe][seed] = f
+        scores, paired, _, error = ensemble_comparison(
+            truth, recipes, 'candidate', 'control', [1, 2], ['control', 'wide'], n_boot=128)
+        self.assertLess(error, 1e-10)
+
+        def mean_recipe(name):
+            return pd.concat(recipes[name].values()).groupby(['Env', 'Hybrid'], as_index=False).Pred.mean()
+
+        incumbent = zscore_average([mean_recipe('control'), mean_recipe('wide')])
+        candidate = zscore_average([mean_recipe('candidate')])
+        incumbent_z = zscore_average([incumbent])
+        blend = incumbent_z.copy()
+        blend['Pred'] = .75 * incumbent_z.Pred + .25 * candidate.Pred
+        for subset, mask in [('all', np.ones(len(truth), dtype=bool)),
+                             ('new', truth.novel_hybrid), ('known', ~truth.novel_hybrid)]:
+            expected = macro_mean(per_env_table(on_rows(truth, blend).loc[mask], rank_only=True).pcc.to_numpy())
+            actual = scores.loc[scores.model.eq('blend_w0.25') & scores.subset.eq(subset), 'env_pcc'].iloc[0]
+            self.assertAlmostEqual(actual, expected, places=10)
+        zero = paired[paired.model.eq('blend_w0')]
+        self.assertTrue(np.allclose(zero[['difference', 'lo', 'hi', 'bootstrap_sd']], 0., atol=1e-12))
+
+    def test_seed_bootstrap_rejects_incomplete_prediction_coverage(self):
+        from scripts.average_checkpoints import ensemble_comparison
+
+        truth = _frame(ACTUAL, ACTUAL)
+        truth['novel_hybrid'] = truth.Hybrid.eq('H0/T')
+        full = truth[['Env', 'Hybrid', 'Pred']]
+        recipes = {'candidate': {1: full.iloc[1:]}, 'control': {1: full}, 'wide': {1: full}}
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            ensemble_comparison(truth, recipes, 'candidate', 'control', [1], ['control', 'wide'], n_boot=16)
+
     def test_constant_predictions_are_undefined_and_policy_decides_their_weight(self):
         self.assertTrue(np.isnan(safe_pcc(np.array([1.0, 2.0, 3.0]), np.array([5.0, 5.0, 5.0]))))
         pred = {"E1_2024": [1, 2, 3, 4], "E2_2024": [2, 2, 2, 2], "E3_2024": [2, 2.5, 1, 3]}
@@ -310,6 +352,27 @@ class InteractionTests(unittest.TestCase):
 
 
 class ControlledLearningTests(unittest.TestCase):
+    def test_gap_objective_control_records_rank_only_scores_and_effect_curves(self):
+        import json
+        from utils.diagnostic_controls import run_controlled_learning
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            run_controlled_learning(out, steps=1, seeds=[1], objectives=["envpairsoft"],
+                                    ranking_temperature=.7)
+            protocol = json.loads((out / 'protocol.json').read_text())
+            self.assertEqual(protocol['loss_options']['ranking_temperature'], .7)
+            scores = pd.read_csv(out / 'scores.csv')
+            self.assertTrue(scores['rank_only'].all())
+            self.assertTrue(scores.env_mse.isna().all())
+            self.assertTrue(pd.read_csv(out / 'interaction_scores.csv').contrast_rmse.isna().all())
+            self.assertEqual(set(pd.read_csv(out / 'per_environment.csv').role),
+                             {'train', 'held_out_pairs', 'new_genotype', 'new_environment', 'new_both'})
+            curves = pd.read_csv(out / 'effect_curves.csv')
+            self.assertEqual(set(curves.genotypes), {'known_genotypes', 'new_genotypes'})
+            self.assertTrue(np.isfinite(curves[['environment', 'pred_slope']]).all().all())
+            self.assertEqual(len(pd.read_csv(out / 'crossover_locations.csv')), 2)
+
     def test_control_roles_are_disjoint_and_shuffling_never_crosses_roles(self):
         from utils.diagnostic_controls import controlled_data
 
@@ -338,11 +401,16 @@ class ControlledLearningTests(unittest.TestCase):
             self.assertTrue(protocol['verification_only'])
             self.assertEqual(protocol['steps'], 1)
             self.assertEqual(protocol['criteria_fixed_before_training']['positive_mse_skill_new_both'], .9)
+            learning = pd.read_csv(out / 'learning_curves.csv')
             for case in results.case:
                 frame = pd.read_csv(out / f'{case}_mse_s1_predictions.csv.gz')
                 self.assertEqual(len(frame), 432)
                 self.assertTrue(np.isfinite(frame[['Actual', 'Pred']].to_numpy()).all())
                 self.assertTrue((out / f'{case}_mse_s1.pt').exists())
+                training = frame[frame.role == 'train']
+                reported = learning[(learning.case == case) & (learning.role == 'train') & (learning.step == 1)]
+                self.assertAlmostEqual(reported.train_objective.iloc[0],
+                                       np.mean((training.Pred - training.Actual) ** 2), places=5)
             with self.assertRaises(FileExistsError):
                 run_controlled_learning(out, steps=1, seeds=[1], objectives=['mse'])
 

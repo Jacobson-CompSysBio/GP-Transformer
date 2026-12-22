@@ -23,9 +23,15 @@ source /lustre/orion/syb111/proj-shared/Environments/source_miniconda_frontier.s
 source activate /lustre/orion/syb111/world-shared/environments/pytorch-rocm/
 
 if [[ "${CONTROLLED_LEARNING:-False}" == "True" ]]; then
+    read -r -a control_objectives <<< "${CONTROL_OBJECTIVES:-mse envpcc}"
+    read -r -a control_seeds <<< "${CONTROL_SEEDS:-1 2 3}"
     srun -N 1 -n 1 --gpus-per-task=1 --cpu-bind=cores --export=ALL --kill-on-bad-exit=1 \
         python -u scripts/train.py --controlled_learning True --control_device cuda \
         --control_steps "${CONTROL_STEPS:-400}" \
+        --control_objectives "${control_objectives[@]}" \
+        --control_seeds "${control_seeds[@]}" \
+        --ranking_temperature "${RANKING_TEMPERATURE:-1.0}" \
+        --pair_huber_delta "${PAIR_HUBER_DELTA:-1.0}" \
         --control_output_dir "${CONTROL_OUTPUT_DIR:-data/results/controlled_learning_$SLURM_JOB_ID}"
     exit $?
 fi

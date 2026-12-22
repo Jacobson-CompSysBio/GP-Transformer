@@ -52,12 +52,14 @@ export G_LAYERS=1 LD_LAYERS=1 MLP_LAYERS=1 GXE_LAYERS=1 HEADS=4 EMB_SIZE=256 DRO
 export G_INPUT_TYPE=tokens ENV_CATEGORICAL_MODE=drop SCALE_TARGETS=False
 export SNP_TOKENIZER="${SNP_TOKENIZER:-shared}"
 export GBS="${GBS:-8192}" LR="${LR:-1e-4}" WEIGHT_DECAY=1e-5 EARLY_STOP=200
-export LOSS=envpcc LOSS_WEIGHTS=1.0 ENV_STRATIFIED=True MIN_SAMPLES_PER_ENV=32
+export LOSS="${LOSS:-envpcc}" LOSS_WEIGHTS="${LOSS_WEIGHTS:-1.0}" ENV_STRATIFIED=True MIN_SAMPLES_PER_ENV=32
+export RANKING_TEMPERATURE="${RANKING_TEMPERATURE:-1.0}" PAIR_HUBER_DELTA="${PAIR_HUBER_DELTA:-1.0}"
 export CONTRASTIVE_MODE=e CONTRASTIVE_WEIGHT=0.1 CONTRASTIVE_TEMPERATURE=0.1 CONTRASTIVE_SIM_TYPE=grm
 export CONTRASTIVE_LOSS_TYPE=mse ENV_CONTRASTIVE_WEIGHT=0.1 ENV_CONTRASTIVE_TEMPERATURE=0.5
 export CONTRASTIVE_WARMUP_EPOCHS=50 CONTRASTIVE_RAMP_EPOCHS=50
-export CALIBRATION_MODE=env_affine CALIBRATION_START_EPOCH=150 CALIBRATION_RAMP_EPOCHS=100
-export CALIBRATION_RAMP_ZERO_AT_START=True CALIBRATION_DETACH_RANK_UNTIL_EPOCH=250
+export CALIBRATION_MODE=env_affine
+export CALIBRATION_START_EPOCH="${CALIBRATION_START_EPOCH:-150}" CALIBRATION_RAMP_EPOCHS="${CALIBRATION_RAMP_EPOCHS:-100}"
+export CALIBRATION_RAMP_ZERO_AT_START=True CALIBRATION_DETACH_RANK_UNTIL_EPOCH="${CALIBRATION_DETACH_RANK_UNTIL_EPOCH:-250}"
 export CALIBRATION_JOINT_GRAD_FRACTION=0.10 ENVCCC_WEIGHT=0.10 HUBER_WEIGHT=0.02 HUBER_DELTA=1.0
 export LEO_VAL=True LEO_VAL_FRACTION=0.15 PROXY_VALIDATION_MODE=none
 export USE_PARENT_EMBEDDINGS=False USE_DUAL_CHANNEL=False
@@ -91,6 +93,7 @@ rm -rf "$MIOPEN_USER_DB_PATH" && mkdir -p "$MIOPEN_USER_DB_PATH"
 mkdir -p logs/ckpt_ids logs/run_ids checkpoints data/results
 
 echo "[INFO] cells: $CELLS | gbs=$GBS gpus=$NGPUS microbatch=$BATCH_SIZE epochs=$NUM_EPOCHS"
+echo "[INFO] objective=$LOSS temperature=$RANKING_TEMPERATURE pair_huber_delta=$PAIR_HUBER_DELTA target_scale=${RANKING_TARGET_SCALE:-training_population_sd}"
 echo "[INFO] code: $(git rev-parse HEAD) $(git status --porcelain --untracked-files=no | wc -l) modified tracked file(s)"
 
 common_args() {  # the model arguments train.py and eval.py share
@@ -100,7 +103,11 @@ common_args() {  # the model arguments train.py and eval.py share
         --g_layers $G_LAYERS --ld_layers $LD_LAYERS --mlp_layers $MLP_LAYERS --gxe_layers $GXE_LAYERS \
         --heads $HEADS --emb_size $EMB_SIZE --g_input_type $G_INPUT_TYPE --snp_tokenizer $SNP_TOKENIZER \
         --env_categorical_mode $ENV_CATEGORICAL_MODE --loss $LOSS --loss_weights $LOSS_WEIGHTS \
+        --ranking_temperature $RANKING_TEMPERATURE --pair_huber_delta $PAIR_HUBER_DELTA \
         --scale_targets $SCALE_TARGETS --calibration_mode $CALIBRATION_MODE
+    if [[ -n "${RANKING_TARGET_SCALE:-}" ]]; then
+        echo --ranking_target_scale "$RANKING_TARGET_SCALE"
+    fi
 }
 
 run_cell() {  # $1 = seed, $2 = fold (empty: train on 2014-2023, score 2024)
@@ -166,4 +173,12 @@ for cell in $CELLS; do
         status=1
     fi
 done
+if [[ "$status" == 0 && "${ANALYZE_2024:-False}" == True && "$CELLS" != *:* ]]; then
+    read -r -a analysis_incumbents <<< "${ANALYSIS_INCUMBENT_JOBS:-6156679 6193075}"
+    OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -u scripts/average_checkpoints.py \
+        --job "$SLURM_JOB_ID" --seeds $CELLS --control-job "${ANALYSIS_CONTROL_JOB:-6156679}" \
+        --incumbent-jobs "${analysis_incumbents[@]}" --incumbent-seeds 1 2 3 4 5 \
+        --n-boot "${ANALYSIS_N_BOOT:-10000}" --seed 0 \
+        --output-dir "${ANALYSIS_OUTPUT_DIR:-data/results/checkpoint_selection_2024/objectives_20261222/${LOSS}_j${SLURM_JOB_ID}}" || status=1
+fi
 exit $status

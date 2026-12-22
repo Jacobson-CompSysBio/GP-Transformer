@@ -53,7 +53,9 @@ def parse_args():
     p.add_argument("--control_steps", type=int, default=400)
     p.add_argument("--control_seeds", type=int, nargs="+", default=[1, 2, 3])
     p.add_argument("--control_device", choices=["cpu", "cuda"], default="cpu")
-    p.add_argument("--control_objectives", nargs="+", choices=["mse", "envpcc"], default=["mse", "envpcc"])
+    p.add_argument("--control_objectives", nargs="+",
+                   choices=["mse", "envpcc", "envpairsoft", "envlistnet", "envpairhuber", "envpairhard"],
+                   default=["mse", "envpcc"])
     p.add_argument("--g_enc", type=str2bool, default=True)
     p.add_argument("--e_enc", type=str2bool, default=True)
     p.add_argument("--ld_enc", type=str2bool, default=True)
@@ -110,6 +112,12 @@ def parse_args():
                    help="composite loss string, e.g. 'mse+envpcc'")
     p.add_argument("--loss_weights", type=str, default="1.0",
                    help="comma separated list of weights for each loss, e.g. '1.0,0.5'")
+    p.add_argument("--ranking_temperature", type=float, default=1.0,
+                   help="Positive temperature in globally scaled target units for comparison losses.")
+    p.add_argument("--pair_huber_delta", type=float, default=1.0,
+                   help="Positive Huber delta in globally scaled target units for envpairhuber.")
+    p.add_argument("--ranking_target_scale", type=float, default=None,
+                   help="Comparison-loss scale; default fits one SD on training targets. Controls already use z-scores.")
     p.add_argument("--contrastive_mode", type=str, default="none",
                    choices=["none", "g", "e", "g+e"],
                    help="Contrastive ablation mode: none, g, e, or g+e")
