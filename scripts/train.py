@@ -193,6 +193,12 @@ def main():
     # With val_scheme='backtest' the inner LEO environments stay in training and the fold's
     # held-out rows stay held out.
     full_data = _get_arg_or_env("full_data", "FULL_DATA", False, str2bool)
+    env_stratified = _get_arg_or_env("env_stratified", "ENV_STRATIFIED", False, str2bool)
+    hybrid_bags = _get_arg_or_env("hybrid_bags", "HYBRID_BAGS", 0, int)
+    hybrid_bag = (args.seed, hybrid_bags) if hybrid_bags else None
+    if hybrid_bag and (not full_data or val_scheme != "leo" or not env_stratified
+                       or not uses_environment_loss(args.loss)):
+        raise ValueError("HYBRID_BAGS requires full-data LEO runs with environment-stratified batches")
     if full_data and val_scheme not in ("leo", "backtest"):
         raise ValueError(f"FULL_DATA=True needs val_scheme 'leo' or 'backtest' (got {val_scheme!r})")
     # Folds over historical rows (scripts/build_forward_folds.py): train on the fold's training
@@ -324,6 +330,7 @@ def main():
         backtest_assignments_path=backtest_assignments_path,
         backtest_fold_id=backtest_fold_id,
         aux_traits_path=aux_traits_path,
+        hybrid_bag=hybrid_bag,
     )
     env_scaler = train_ds.scaler
     ranking_target_scale = ranking_loss_scale(args.loss, train_ds.total_series.to_numpy(), args.ranking_target_scale)
@@ -366,6 +373,7 @@ def main():
         backtest_assignments_path=backtest_assignments_path,
         backtest_fold_id=backtest_fold_id,
         parent_vocab=parent_vocab,
+        hybrid_bag=hybrid_bag,
     )
 
     if is_main(rank) and val_scheme == "backtest":
@@ -389,7 +397,6 @@ def main():
     val_sampler = DistributedSampler(val_ds, shuffle=False)
     
     # Check if using env-stratified sampling (recommended for envpcc loss)
-    env_stratified = _get_arg_or_env("env_stratified", "ENV_STRATIFIED", False, str2bool)
     min_samples_per_env = _get_arg_or_env("min_samples_per_env", "MIN_SAMPLES_PER_ENV", 32, int)
     use_batch_sampler = False
     
@@ -405,6 +412,7 @@ def main():
             rank=rank,
             world_size=world_size,
             min_samples_per_env=min_samples_per_env,
+            reference_env_counts=train_ds.unbagged_env_counts,
         )
         use_batch_sampler = True
         
@@ -610,6 +618,13 @@ def main():
 
     # other options
     batches_per_epoch = len(train_loader)
+    bag_info = None
+    if hybrid_bag:
+        bag_info = {"group": args.seed, "groups": hybrid_bags, "random_state": 0,
+                    "excluded_hybrids": len(train_ds.excluded_hybrids), "retained_rows": len(train_ds),
+                    "steps_per_epoch": batches_per_epoch}
+        if is_main(rank):
+            print(f"[INFO] Hybrid bag: {json.dumps(bag_info)}")
     # Use effective training horizon (early_stop), not max_epochs, for LR schedule
     # Otherwise cosine decay never activates before early stopping kicks in
     effective_epochs = min(args.early_stop * 2, args.num_epochs)  # ~2x early_stop as budget
@@ -646,6 +661,8 @@ def main():
         if run_ckpt_dir.exists():
             shutil.rmtree(run_ckpt_dir)
         run_ckpt_dir.mkdir(parents=True, exist_ok=True)
+        if hybrid_bag:
+            write_json(run_ckpt_dir / "hybrid_bag.json", {**bag_info, "excluded": train_ds.excluded_hybrids})
         run.summary["checkpoint_dir"] = str(run_ckpt_dir.resolve())
 
         # write run id to logs
@@ -773,6 +790,7 @@ def main():
                              "huber_weight": huber_weight,
                              "huber_delta": huber_delta,
                              "full_data": full_data,
+                             "hybrid_bag": bag_info,
                              "backtest_fold_id": backtest_fold_id,
                              "min_epochs": min_epochs,
                              "checkpoint_epochs": sorted(checkpoint_epochs),
@@ -907,6 +925,7 @@ def main():
                 "env_categorical_mode": env_categorical_mode,
                 "env_cat_embeddings": (env_categorical_mode == "onehot"),
                 "val_scheme": val_scheme,
+                "hybrid_bag": bag_info,
                 "proxy_tester": proxy_tester if val_scheme == "proxy_same_tester" else None,
                 "proxy_holdout_frac": proxy_holdout_frac if val_scheme == "proxy_same_tester" else None,
                 "proxy_validation_mode": proxy_validation_mode,

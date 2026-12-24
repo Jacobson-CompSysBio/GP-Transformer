@@ -17,6 +17,7 @@
 #   2024:  each run's 16 checkpoints are scored on 2024 by scripts/eval.py.
 #     CELLS="1 2 3 4 5" sbatch selection_free.slurm
 #     python scripts/average_checkpoints.py --job <job> --seeds 1 2 3 4 5
+#     HYBRID_BAGS=8 CELLS="1 2 3" sbatch selection_free.slurm  # omit a different eighth per seed
 #   Year-ahead folds (scripts/build_forward_folds.py): train on the years before the fold's year,
 #   score every checkpoint on that year inside train.py. 2024 is not read.
 #     CELLS="1:fwd_2018 1:fwd_2020 1:fwd_2022 2:fwd_2018 2:fwd_2020 2:fwd_2022 3:fwd_2018 3:fwd_2020 3:fwd_2022" \
@@ -68,6 +69,7 @@ export USE_PARENT_EMBEDDINGS=False USE_DUAL_CHANNEL=False
 ### selection-free schedule ###
 # The cosine learning-rate schedule spans min(2 x EARLY_STOP, NUM_EPOCHS) = 400 epochs.
 export FULL_DATA=True
+export HYBRID_BAGS="${HYBRID_BAGS:-0}"
 export NUM_EPOCHS="${NUM_EPOCHS:-401}" MIN_EPOCHS="${MIN_EPOCHS:-401}"
 export CHECKPOINT_EPOCHS="${CHECKPOINT_EPOCHS:-25 50 75 100 125 150 175 200 225 250 275 300 325 350 375 400}"
 # Fixed pairs, all plot replicates, shared scorer; observation only, never an epoch selector.

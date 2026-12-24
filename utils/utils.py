@@ -275,7 +275,11 @@ def make_run_name(args) -> str:
         env_cat_mode = "drop"
     envcat = "env1h+" if env_cat_mode == "onehot" else ""
     # full-data runs train on the LEO environments too; never share a name with held-out runs
-    envcat += "fulldata+" if _get_arg_env("full_data", "FULL_DATA", False, str2bool) else ""
+    bags = _get_arg_env("hybrid_bags", "HYBRID_BAGS", 0, int)
+    if bags:
+        envcat += f"bag{bags}+"
+    elif _get_arg_env("full_data", "FULL_DATA", False, str2bool):
+        envcat += "fulldata+"
     envcat += "auxtrait+" if _get_arg_env("aux_traits_path", "AUX_TRAITS_PATH", None, str) else ""
 
     if (not full_transformer) and (args.gxe_enc in ["tf", "mlp", "cnn"]):
@@ -470,6 +474,7 @@ class EnvStratifiedSampler(Sampler[List[int]]):
         world_size: Optional[int] = None,
         drop_last: bool = False,
         min_samples_per_env: int = 32,
+        reference_env_counts: Optional[List[int]] = None,
     ):
         self.batch_size = batch_size
         self.shuffle = shuffle
@@ -518,6 +523,15 @@ class EnvStratifiedSampler(Sampler[List[int]]):
         
         # For DDP: each rank gets a subset
         self.n_batches = (self.n_batches_total + self.world_size - 1) // self.world_size
+        self.match_reference = reference_env_counts is not None
+        if self.match_reference:
+            if not self.total_chunks or drop_last:
+                raise ValueError("Matching a batch budget requires retained chunks and drop_last=False")
+            reference_chunks = sum(n // min_samples_per_env for n in reference_env_counts)
+            if reference_chunks < self.total_chunks:
+                raise ValueError("Reference budget is smaller than the retained dataset")
+            chunks_per_step = self.chunks_per_batch * self.world_size
+            self.n_batches = (reference_chunks + chunks_per_step - 1) // chunks_per_step
         
         # Build initial batches
         self._current_batches = None
@@ -563,11 +577,13 @@ class EnvStratifiedSampler(Sampler[List[int]]):
         # Without this, ranks with fewer batches finish early and deadlock on gradient sync
         n_total = len(all_batches)
         batches_per_rank = (n_total + self.world_size - 1) // self.world_size  # ceil division
+        if self.match_reference:
+            batches_per_rank = self.n_batches
         n_padded = batches_per_rank * self.world_size
         
         # Pad by repeating batches from the beginning
         if n_padded > n_total:
-            all_batches = all_batches + all_batches[:n_padded - n_total]
+            all_batches = [all_batches[i % n_total] for i in range(n_padded)]
         
         # Distribute to this rank - now guaranteed equal count
         self._current_batches = all_batches[self.rank::self.world_size]

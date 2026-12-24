@@ -240,6 +240,18 @@ def compute_proxy_same_tester_holdout(
     return holdout_parent1s, diagnostics
 
 
+def hybrid_bag_exclusions(history: pd.DataFrame, group: int, groups: int) -> list[str]:
+    """Choose one disjoint group of hybrids, balanced by first year and tester."""
+    if groups < 2 or not 1 <= group <= groups:
+        raise ValueError("Hybrid bag requires at least two groups and a one-based group index")
+    hybrids = history.groupby("Hybrid").agg(first_year=("Year", "min"), tester=("parent2", "first"))
+    if len(hybrids) < groups:
+        raise ValueError("Fewer training hybrids than groups")
+    # Shuffle ties once. Continue the cycle across strata so small strata do not favor group 1.
+    ordered = hybrids.sample(frac=1, random_state=0).sort_values(["first_year", "tester"], kind="stable")
+    return sorted(ordered.index[group - 1::groups].tolist())
+
+
 # can use this for both rolling and non-rolling training
 class GxE_Dataset(Dataset):
 
@@ -272,6 +284,7 @@ class GxE_Dataset(Dataset):
                  decomposition_path: Optional[str] = None,
                  decomposition_payload: Optional[Dict[str, object]] = None,
                  aux_traits_path: Optional[str] = None,
+                 hybrid_bag: Optional[tuple[int, int]] = None,
                  ):
         
         """
@@ -313,6 +326,7 @@ class GxE_Dataset(Dataset):
             decomposition_payload (Optional[Dict[str, object]]): pre-loaded decomposition dict
             aux_traits_path (Optional[str]): aux_traits.csv.gz from build_aux_traits.py, the
                 within-environment z-scores of the secondary traits used as auxiliary targets
+            hybrid_bag: one-based group to omit and total group count for full-data LEO runs
         """
         super().__init__()
         self.split = split
@@ -392,6 +406,11 @@ class GxE_Dataset(Dataset):
         x_raw['__physical_row_index'] = np.arange(len(x_raw), dtype=np.int64)
 
         ### SPLIT MASK (ROLLING SETUP DEFAULTS) ###
+        self.excluded_hybrids = []
+        self.unbagged_env_counts = None
+        if hybrid_bag is not None and (self.val_scheme != "leo" or split not in ("train", "val")
+                                       or (split == "train" and not self.leo_train_on_val_envs)):
+            raise ValueError("Hybrid bags require a full-data LEO training split or its monitor")
         # LEO validation: hold out entire environments (not years)
         if self.val_scheme == "leo" and split in ("train", "val"):
             # Compute or use provided LEO val environments
@@ -404,6 +423,11 @@ class GxE_Dataset(Dataset):
             
             # Filter to years before test (2014-2023)
             pre_test_mask = x_raw['Year'] < 2024
+            if hybrid_bag is not None:
+                history = x_raw.loc[pre_test_mask, ["Hybrid", "Year", "parent2", "Env"]]
+                self.unbagged_env_counts = history.Env.value_counts().tolist()
+                self.excluded_hybrids = hybrid_bag_exclusions(history, *hybrid_bag)
+                pre_test_mask &= ~x_raw.Hybrid.isin(self.excluded_hybrids)
             env_in_val = x_raw['Env'].isin(leo_val_envs)
             
             if split == "train":

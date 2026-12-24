@@ -111,6 +111,52 @@ class CliDefaultTests(unittest.TestCase):
 
 @unittest.skipIf(not HAS_DATASET_RUNTIME, "torch/transformers are required for dataset tests")
 class DatasetSplitTests(unittest.TestCase):
+    def test_hybrid_bag_omits_whole_hybrids_before_scaling_and_from_monitor(self):
+        from utils.dataset import GxE_Dataset, hybrid_bag_exclusions
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_synthetic_gxe_data(root)
+            common = dict(data_path=f"{root}/", scale_targets=False, val_scheme="leo",
+                          leo_val_envs={"LOC1_2019"}, leo_train_on_val_envs=True)
+            full = GxE_Dataset(split="train", **common)
+            groups = [set(hybrid_bag_exclusions(full.meta, g, 4)) for g in range(1, 5)]
+            self.assertEqual(set.union(*groups), set(full.meta.Hybrid))
+            for group in groups:
+                self.assertEqual(len(group), 2)
+                self.assertEqual({h.split("/")[1] for h in group}, {"PHP02", "CHK01"})
+            with self.assertRaises(ValueError):
+                hybrid_bag_exclusions(full.meta, 0, 4)
+
+            x = pd.read_csv(root / "X_train.csv")
+            omitted = full.meta.Hybrid.isin(groups[0])
+            x.loc[omitted, "env_000"] = 1000
+            x.to_csv(root / "X_train.csv", index=False)
+            train = GxE_Dataset(split="train", hybrid_bag=(1, 4), **common)
+            val = GxE_Dataset(split="val", hybrid_bag=(1, 4), scaler=train.scaler,
+                              parent_vocab=train.parent_vocab, **common)
+            self.assertEqual(train.meta.row_index.tolist(), full.meta.loc[~omitted, "row_index"].tolist())
+            self.assertEqual(set(val.meta.Hybrid), set(train.meta.Hybrid))
+            self.assertEqual(train.unbagged_env_counts, [8] * 5)
+            self.assertAlmostEqual(train.scaler.mean_[0], x.loc[~omitted, "env_000"].mean())
+
+    def test_bag_sampler_matches_full_step_count_on_every_rank(self):
+        from utils.utils import EnvStratifiedSampler
+
+        env_ids = np.repeat(np.arange(2), 8)
+        for rank in range(2):
+            args = dict(batch_size=4, min_samples_per_env=2, rank=rank, world_size=2, seed=1)
+            full = EnvStratifiedSampler(np.repeat(np.arange(2), 12), **args)
+            bag = EnvStratifiedSampler(env_ids, reference_env_counts=[12, 12], **args)
+            self.assertEqual(len(bag), len(full))
+            batches = list(bag)
+            self.assertEqual(len(batches), 3)
+            for batch in batches:
+                self.assertEqual(len(batch), 4)
+                self.assertTrue((env_ids[batch][::2] == env_ids[batch][1::2]).all())
+            bag.set_epoch(1)
+            self.assertNotEqual(list(bag), batches)
+
     def test_proxy_same_tester_validation_is_group_disjoint(self):
         from utils.dataset import GxE_Dataset
 
