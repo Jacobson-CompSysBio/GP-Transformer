@@ -1909,3 +1909,150 @@ data is lower. The year-ahead folds say the transformer trails ridge+het on new
 hybrids by -0.024 [-0.044, -0.002]. Any further pursuit of 0.45 should be
 reported with that framing, and a candidate should have to agree on the forward
 folds and 2024 before it is believed.
+
+## 2026-12-23 - Where 0.458 came from, and a blend that reaches it [ITERATE: needs registration]
+
+The user asked whether any untried avenue in the literature could reach 0.45. Two
+findings change the framing of the target itself. Both are exploratory 2024
+development reads taken after that request; no training ran and no recipe changed.
+
+**1. The 0.458 target is a post-competition two-model ensemble, not a model.**
+`shared_memory/human/Manuscript_G2F_Competition.pdf` is the 2024 competition
+manuscript (the user is an author; ORNL_CompBio placed 7th at 0.383). Its
+leaderboard is PARaBra 0.437, The Cornquerors 0.426, GxE4GoodY 0.414, LisbonBio
+0.414, G2Amours 0.405, UFEED 0.403, then 0.383/0.379/0.371/0.370. The organizers
+then built every pairwise average of the final leaderboard: over 1,000 ensembles,
+of which 27 beat the winner. **The best was the first-place and third-place
+models at r = 0.458**, which is where AGENTS.md's threshold comes from. The
+decisive detail is why that pair worked: the first and second place models have
+*error* correlation **+0.927** and their ensemble does not beat first place alone,
+while the first and third have error correlation **-0.363** and their
+methodologies are "substantially different." A separate 11th-plus-12th pair gained
+nearly 0.05 over its better member at error correlation 0.153.
+
+So the target was never a single-model number. It is what two methodologically
+different, error-decorrelated models produced. That is exactly the axis on which
+this project's eight recipes are degenerate: their within-environment *error*
+correlation with the incumbent is +0.953 (control), +0.952 (Wide & Deep), +0.943
+(soft pairwise). Measured against the competition's own diversity statistic, our
+whole model pool is one model.
+
+**2. The neural incumbent blended with our ported PARaBra reaches 0.456 on 2024.**
+PARaBra was ported in August (`utils/parabra.py`, ledger row 13) and its 2024
+predictions are saved at
+`data/results/parabra/parabra-python-zsemf-j5319321/parabra_scored_predictions.csv`.
+Its error correlation with the incumbent is **+0.806**, the lowest of anything we
+have. Equal-weight blend of within-environment z-scored predictions:
+
+| construction | all | new | known |
+|---|---:|---:|---:|
+| neural incumbent (control + Wide & Deep) | 0.42112 | 0.34250 | 0.62551 |
+| PARaBra alone | 0.43850 | 0.37624 | 0.56746 |
+| **incumbent 50 / PARaBra 50** | **0.45593** | **0.38061** | 0.62990 |
+| incumbent 40 / PARaBra 60 | 0.45669 | 0.38290 | 0.62402 |
+| control + Wide & Deep + PARaBra, equal thirds | 0.45044 | 0.37365 | 0.63379 |
+
+Paired environment bootstrap, 10,000 draws, seed 0, against the incumbent at the
+equal weight: all **+0.03481 [+0.01933, +0.05250]**, improving 19/22 environments;
+new **+0.03811 [+0.02230, +0.05639]**, 20/22; known +0.00438 [-0.01011, +0.01930].
+The weight curve is flat between 0.33 and 0.75 (0.4496 to 0.4536), so the result
+does not hinge on a knife-edge weight chosen on 2024. This bootstrap resamples
+environments only; it does not resample training seeds, and the weight grid was
+searched on 2024.
+
+**Historical check, the same blend on the year-ahead folds (history only, no 2024
+labels).** Transformer job 6180656 with the ported PARaBra on fwd_2018/2020/2022,
+against the pre-registered Part B rule (mean over folds of blend minus better
+member >= -0.005, no fold below -0.03):
+
+| fold | transformer | PARaBra | ridge+het | blend 50/50 |
+|---|---:|---:|---:|---:|
+| fwd_2018 all | 0.1660 | 0.1026 | 0.1234 | 0.1534 |
+| fwd_2020 all | 0.1059 | 0.1188 | 0.0852 | 0.1267 |
+| fwd_2022 all | 0.2668 | 0.2967 | 0.3121 | 0.3111 |
+| fwd_2018 new | 0.1254 | 0.0759 | 0.0957 | 0.1176 |
+| fwd_2020 new | 0.0685 | 0.0412 | 0.0659 | 0.0598 |
+| fwd_2022 new | 0.1824 | 0.2456 | 0.2856 | 0.2391 |
+
+On all rows the blend beats its better member in 2 of 3 folds, mean **+0.0032**:
+**PASS**. On new hybrids it loses slightly in all three, mean **-0.0077**: **FAIL**.
+So the averaging effect itself replicates on all rows, which is the subset the
+target is defined on, but the large 2024 new-hybrid gain does not recur. That is
+the same pattern as everything else here: 2024's new-hybrid structure, with its
+unusual within-environment heterozygosity spread, is not represented in any past
+year. Report the 2024 figure as retrospective and the fold result beside it; do
+not present +0.038 on new hybrids as a demonstrated generalization gain.
+
+**Status.** This is not a registered result. It needs a pre-registration with
+seed-inclusive uncertainty (resampling the five control and five Wide & Deep
+seeds, and PARaBra's own fit), a fixed weight chosen without reference to 2024
+(0.5 is the natural prior and sits inside the flat region), and an explicit
+statement that AGENTS.md's 0.458 is itself an ensemble number. The 2026-12-14
+decision to stay neural-only was taken before the target's provenance was
+understood and is what currently excludes this construction; reversing it is the
+user's call, and the manuscript's framing is that a neural-only model cannot be
+compared like-for-like with an ensemble threshold.
+
+### Literature review for the remaining avenues, 2026-12-23
+
+Searched for work not already in the inventory above. Full notes with links are in
+the session record; the substantive findings:
+
+- **Architecture, and the one published number at our level.** MixINN (Potze, van
+  Eeuwijk, Athanasiadis, arXiv 2605.04744, 2026-05) fits a factor-analytic mixed
+  model first, derives explicit genotype, environment and interaction targets by
+  removing marginal means from the corrected yield, trains a genotype MLP and an
+  environment MLP on the marginals, then trains a two-tower dot-product model on
+  the interaction residual, initialized from those encoders, and sums the three.
+  On the G2F 2022 challenge with 2022 held out, 94% of test rows being new
+  genotypes in new-weather environments, it reports within-environment Pearson
+  averaged over environments (our macro env-PCC) of **0.41**, against SINN 0.38,
+  G x EBLUP 0.38, GBLUP 0.26 and a G2F DNN 0.25, with competition entries CLAC
+  0.36, CGM 0.35, UCD_MegaLMM 0.34. It uses plain MSE on the decomposed targets
+  and no ranking loss. This matters twice over: 0.41 on a held-out year is the
+  best published neural result on this benchmark, which puts our 0.42 incumbent at
+  the state of the art rather than behind it; and its interaction target is a
+  mixed-model-smoothed version of the gap-change supervision our own log proposed,
+  whose raw same-tester split-half reliability was only 0.179. SINN already exists
+  here (`scripts/train_sinn.py`), so the untried part is the mixed-model target and
+  the marginal-pretraining-then-fuse schedule, not the two-tower idea.
+- **Hyperparameter optimization: not the lever.** A 2026 crop benchmark across
+  maize, rice, wheat and foxtail millet found Bayesian search stable but with
+  broadly overlapping confidence intervals and no strategy consistently superior,
+  and the G3 feed-forward evaluation already in our notes (Kusmec et al.) found
+  networks consistently below classical models across five prediction problems
+  *after* extensive Bayesian tuning. Our own batch/LR test reached the same place.
+- **Pre-training and fine-tuning: real but aimed elsewhere.** Masked-token
+  pretraining on genotypes is established (SNPBERT, Nucleic Acids Research 2026,
+  485,923 UK Biobank participants, 30% of rsID tokens masked; a swine transformer
+  in Animals 2025 pretrained on masked 6-mers then fine-tuned on phenotypes;
+  SNP2Vec earlier). These learn population structure and transfer to ancestry and
+  risk tasks. Our constraint is not representation of genotype but that the
+  marker-to-yield map does not transfer to new germplasm, so pretraining on
+  markers alone does not obviously address it. TrG2P transfers across traits for
+  crop yield and is closer to our aux-trait line.
+- **Hybrid mixed-model and network designs.** Several 2025 studies fit GBLUP or a
+  kernel first and a network on the residual, or embed GBLUP inside a network
+  (NN-GBLUP in sheep raised residual feed intake accuracy from 0.25 to 0.37). The
+  pattern is consistently "linear genetic model first, network second," which is
+  the same structural lesson as our Wide & Deep result and MixINN.
+- **Retrieval.** TabR (ICLR 2024) and Modern NCA (ICLR 2025) are the current
+  retrieval-augmented tabular baselines and support the second proposal in the
+  previous section.
+- **Multi-objective optimization: low value here.** PCGrad, CAGrad and MGDA have
+  no crop genomic-prediction evidence, a 2022 NeurIPS analysis questions their
+  Pareto convergence, and `pcgrad` already exists as a branch in this repo.
+- **Crop growth models as a diversity source.** The competition manuscript's own
+  discussion points to integrating crop growth models or deep learning for
+  nonlinear G x E, and CGM entries scored 0.35 in MixINN's table. APSIM-plus-ML
+  hybrids report large gains over APSIM alone in regional maize studies. As an
+  ensemble member a crop-growth-model entry is attractive precisely because its
+  errors would be structurally unlike ours.
+
+**Recommended order.** Register and report the incumbent-plus-PARaBra ensemble
+first, since it meets the user's 0.45 milestone today and the target is an
+ensemble number. Then, for a stronger single model, test MixINN's decomposition:
+mixed-model interaction targets with marginal pretraining, one change at a time
+against control 6156679, scored on both the folds and 2024. Treat further loss,
+tokenizer, hyperparameter and multi-objective work as closed unless a specific
+result reopens it.
