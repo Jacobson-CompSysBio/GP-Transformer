@@ -2092,3 +2092,84 @@ shared environments and independent seed resampling for scale and 2024 ensemble
 comparisons. The forward rank table conditions on the trained ensemble.
 Short one-node checks use GBS 2048, three epochs, calibration from epoch 1 and
 checkpoints 1 and 2. These verify execution only. No training uses 2024 yields.
+
+## 2026-12-24 - PARaBra component ablation [ITERATE: registered before running]
+
+The user asked for this run. It is a diagnostic: no neural training runs, and the
+neural-only decision stays in effect. PARaBra is taken apart to decide which of its
+choices a neural model should copy, not to add it to the model.
+
+**Why.** A 2024 development read on 2026-12-24 (saved under
+`data/results/checkpoint_selection_2024/hybrid_bagging_20261224/diagnostics_20261224/`)
+put the July exact-kernel Gaussian ridge at 0.3818 all / 0.2771 new / 0.5966 known on
+2024, against 0.4385 / 0.3762 / 0.5675 for the ported PARaBra, which is built on the
+same kind of kernel. With NNLS on 2024 labels, adding the three exact kernels to the
+neural pool raises the bound from 0.4226 to 0.4287, and adding PARaBra raises it to
+0.4602. So about 0.05 of PARaBra's 2024 score comes from what it builds on top of the
+kernel. On history that edge is absent: in the year-ahead panel (v1) the RBF kernel
+ridge `rbf_t1` matches or beats PARaBra in 5 of 6 years.
+
+**What runs.** The August port, `utils/parabra.py` at commit 0192494 on `cv00-cohort`
+(the code behind `data/results/parabra_year_ahead/v1`), read from git and used
+unchanged. Three of its choices are switched off one at a time:
+
+| choice | as published | switched off |
+|---|---|---|
+| coupling | first-stage fitted values -> SVD -> a second ridge per environment | first-stage ridge per environment only |
+| aggregation | mean over the training environments in the target's state (all-environment mean where the state has none) | mean over every fitted environment |
+| training scope | environments in the target year's states | environments in every state |
+
+Two fits per target, one per training scope, produce every cell. The first-stage
+predictions are recorded inside the same fit by wrapping the module's dual ridge
+solver, so the second-stage predictions are the unmodified `fit_full_rank_megasem`
+output.
+
+Primary cells, as proposed to the user: as published, all-environment mean, first
+stage only, and every state, each compared with as published. Secondary cells, added
+because the same two fits produce them at no extra cost and not part of the approved
+four: first stage with the all-environment mean (completes the 2x2); second stage with
+the all-environment mean and every state; and all three switched off (a
+per-environment Gaussian ridge averaged over all history, the cell closest to a pooled
+kernel model). First stage with the state mean and every state equals first stage
+only by construction, because each first-stage fit sees only its own environment. It
+is kept as a check.
+
+**Targets.** 2024: fit on 2014-2023, predict the 2024 template, and score on the
+canonical 2024 truth (`next_model_20261221/snpaff_partial/truth.csv.gz`, 22
+environments, its `novel_hybrid` flag). History: fwd_2018, fwd_2020 and fwd_2022,
+each fit on the years before it. Truth is `forward_panel_v1/forward_panel/ridge_het.csv.gz`
+averaged to pairs. A hybrid is new when no earlier year has it, using the flag saved
+in `parabra_year_ahead/v1`. The history targets read no 2024 yields.
+
+**Reproduction gates.** Before anything is scored, as published must match the August
+2024 submission (j5319272) and the v1 fold predictions within the port's own
+tolerances (max |difference| <= 0.005, lowest within-environment r >= 0.99999). Its
+2024 score must also match 0.4385 / 0.3762 / 0.5675 within 0.0005. If a gate fails,
+nothing is scored.
+
+**Scoring and uncertainty.** Macro env-PCC from `utils/scoring.py` (pairs, undefined
+environments scored 0) on all, new and known hybrids. Each cell minus as published
+gets a paired environment bootstrap, 10,000 draws, seed 0. For the mean over the three
+folds, environments are resampled within each fold and the three fold means averaged.
+The fit is deterministic apart from BLAS thread order (about 1e-3 in a prediction), so
+there are no seeds to resample.
+
+**Rule (all rows primary; new and known reported).**
+- A choice is **active on 2024** if switching it off lowers 2024 by at least 0.010 and
+  the paired 95% interval lies below zero.
+- It **holds on history** if switching it off also lowers the fold mean by at least
+  0.010 with the interval below zero.
+- Pre-committed next step for each active choice, one change on the control recipe:
+  state aggregation -> predict a new environment from its state's training
+  environments (for example, a per-environment output head whose value for a new
+  environment is the mean of its state's heads); coupling -> train on MegaSEM
+  second-stage fitted values (MixINN-style denoised targets); training scope ->
+  restrict or upweight target-state environments.
+- A choice active on 2024 but not on history may still be ported for the 2024 goal. Its
+  result is then reported as retrospective, with the history result beside it.
+- If no single choice is active, the all-switched-off cell is compared with the July
+  Gaussian kernel (0.3818). If it stays near PARaBra, the edge sits in the
+  per-environment z-scored variance ridge itself, and a follow-up is registered
+  separately.
+
+Outputs go to `data/results/parabra_ablation/v1/`, with the driver saved beside them.
