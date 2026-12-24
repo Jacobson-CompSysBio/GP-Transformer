@@ -22,6 +22,7 @@
 #     CELLS="1:fwd_2018 1:fwd_2020 1:fwd_2022 2:fwd_2018 2:fwd_2020 2:fwd_2022 3:fwd_2018 3:fwd_2020 3:fwd_2022" \
 #       sbatch selection_free.slurm
 #     python scripts/average_checkpoints.py --job <job> --folds fwd_2018 fwd_2020 fwd_2022
+#     To compare the three seeds per fold automatically, set ANALYSIS_FOLDS and ANALYSIS_CONTROL_JOB.
 #   Smoke test (one node needs GBS=2048 to fit in memory):
 #     sbatch -N 1 -p batch -t 0:30:00 --export=ALL,CELLS=1,GBS=2048,NUM_EPOCHS=5,MIN_EPOCHS=5,CHECKPOINT_EPOCHS="2 4" \
 #       selection_free.slurm
@@ -173,6 +174,11 @@ for cell in $CELLS; do
         status=1
     fi
 done
+if [[ "$status" == 0 && -n "${ANALYSIS_FOLDS:-}" && "$CELLS" == *:* ]]; then
+    read -r -a folds <<< "$ANALYSIS_FOLDS"
+    OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -u scripts/average_checkpoints.py \
+        --job "$SLURM_JOB_ID" --folds "${folds[@]}" --control-job "${ANALYSIS_CONTROL_JOB:?}" || status=1
+fi
 if [[ "$status" == 0 && "${ANALYZE_2024:-False}" == True && "$CELLS" != *:* ]]; then
     read -r -a analysis_incumbents <<< "${ANALYSIS_INCUMBENT_JOBS:-6156679 6193075}"
     OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -u scripts/average_checkpoints.py \

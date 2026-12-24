@@ -33,7 +33,8 @@ if str(REPO) not in sys.path:
 
 from utils.data_integrity import split_hybrid_parents  # noqa: E402
 from utils.provenance import git_state, invocation, utc_now, write_json  # noqa: E402
-from utils.scoring import (ModelRuns, align_predictions, build_truth, paired_difference, read_id_env,
+from utils.scoring import (ModelRuns, align_predictions, bootstrap_means, build_truth, env_seed_matrix,
+                           paired_difference, read_id_env,
                            summarize_model, per_env_table, macro_mean)  # noqa: E402
 
 RESULTS = REPO / "data" / "results"
@@ -106,6 +107,25 @@ def averages(job: str, seeds: list[int], epochs: list[int], fold: str | None) ->
             frames[(seed, epoch)] = pd.read_csv(path, usecols=["Env", "Hybrid", "Pred"])
     per_seed = {seed: zscore_average([frames[(seed, e)] for e in epochs]) for seed in seeds}
     return zscore_average(list(frames.values())), per_seed
+
+
+def raw_fold_mse(truth, fold, jobs, seeds, rng, n_boot):
+    """Compare raw epoch-400 yields with shared environment and independent seed draws."""
+    envs = sorted(truth.Env.unique())
+    draws = rng.integers(len(envs), size=(n_boot, len(envs)))
+    points, samples = [], []
+    for job in jobs:
+        tables = []
+        for seed in seeds:
+            path = prediction_file(run_dir(job, seed, fold), 400, fold)
+            frame = align_predictions(truth, pd.read_csv(path), source=str(path))
+            tables.append(per_env_table(frame))
+        matrix = env_seed_matrix(tables, "mse", envs)
+        if not np.isfinite(matrix).all():
+            raise ValueError(f"{job}/{fold}: incomplete raw MSE")
+        points.append(matrix.mean())
+        samples.append(bootstrap_means(matrix, draws, rng, "drop"))
+    return points, samples[0] - samples[1]
 
 
 def _ensemble_panels(pairs, x):
@@ -260,9 +280,15 @@ def main(argv: list[str] | None = None) -> int:
     boot = dict(n_boot=args.n_boot, seed=args.seed)
 
     scores, paired, draws = [], [], {}
+    mse_points, mse_draws = [], []
+    rng = np.random.default_rng(args.seed)
     for fold in sets:
         label = fold or "2024"
         truth = truth_rows(data_dir, fold)
+        if fold and args.control_job and 400 in args.epochs:
+            points, samples = raw_fold_mse(truth, fold, (args.job, args.control_job), args.seeds, rng, args.n_boot)
+            mse_points.append(points)
+            mse_draws.append(samples)
         models: dict[str, pd.DataFrame] = {}
         averaged, per_seed = averages(args.job, args.seeds, args.epochs, fold)
         averaged.to_csv(out / "averages" / f"{label}_{name}.csv.gz", index=False)
@@ -301,6 +327,18 @@ def main(argv: list[str] | None = None) -> int:
                                "diff_lo": float(np.percentile(mean_draws, 2.5)),
                                "diff_hi": float(np.percentile(mean_draws, 97.5)),
                                "folds_model_better": int(sum(r["diff"] > 0 for r in rows))})
+
+    if mse_points:
+        mse_points.append(np.mean(mse_points, axis=0))
+        mse_draws.append(np.mean(mse_draws, axis=0))
+        rows = []
+        for label, (model, ref), samples in zip([*sets, "fold_mean"], mse_points, mse_draws):
+            lo, hi = np.quantile(samples, [.025, .975])
+            rows.append(dict(set=label, model_mse=model, control_mse=ref, diff=model-ref,
+                             bootstrap_sd=samples.std(ddof=1), lo=lo, hi=hi))
+        result = pd.DataFrame(rows)
+        result.to_csv(out / "raw_epoch400_mse.csv", index=False)
+        print("\n== raw epoch-400 macro env-MSE ==\n", result.to_string(index=False))
 
     scores, paired = pd.DataFrame(scores), pd.DataFrame(paired)
     scores.to_csv(out / "scores.csv", index=False)
