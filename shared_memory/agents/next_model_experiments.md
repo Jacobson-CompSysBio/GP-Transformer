@@ -2173,3 +2173,98 @@ there are no seeds to resample.
   separately.
 
 Outputs go to `data/results/parabra_ablation/v1/`, with the driver saved beside them.
+
+### Outcome, 2026-12-24 [ITERATE: coupling is active on 2024 only; CUT aggregation and training scope as neural directions]
+
+The scored run took 76 s on login03 (OpenBLAS, 64 threads). An earlier attempt stopped
+before scoring; see the deviation below. The driver and every output are in
+`data/results/parabra_ablation/v1/`: `parabra_ablation.py`, `scores.csv`,
+`per_env_pcc.csv.gz`, `predictions.csv.gz`, `fits.csv`, `rule.json`, `reproduction.json`
+and `manifest.json` (port blob, input hashes, worktree head be29c6f).
+
+**Gates: all passed.** As published matches the August 2024 submission to max
+|difference| 0.00081 (lowest within-environment r 0.999999891). It matches the v1 fold
+predictions to 0.00064 / 0.00042 / 0.00063 for 2018 / 2020 / 2022 (lowest r 0.999999854).
+Its 2024 score reproduces at 0.43850 / 0.37623 / 0.56745. Every fit converged.
+
+**Deviation: the identity check was misstated in the registration.** The registration
+said first stage with the state mean under every state equals first stage only by
+construction. That holds only for rows whose state has training environments. In
+fwd_2018 the 386 South Carolina pairs have none, so the published rule gives them the
+mean over every fitted environment, and that mean depends on the scope (max difference
+0.134). The first attempt checked every row and stopped before scoring anything
+(`attempt1_stopped_at_identity_check.log`). The check was then restricted to rows with a
+state mean, where the difference is exactly 0 on every target, and the run was repeated
+with nothing else changed. The fallback rows are part of the published method, so every
+cell keeps them.
+
+Macro env-PCC. "Folds" is the mean of fwd_2018, fwd_2020 and fwd_2022.
+
+| cell | 2024 all | 2024 new | 2024 known | folds all | folds new | folds known |
+|---|---:|---:|---:|---:|---:|---:|
+| as published | 0.4385 | 0.3762 | 0.5675 | 0.1727 | 0.1209 | 0.4128 |
+| all-environment mean | 0.4269 | 0.3777 | 0.5462 | 0.1740 | 0.1423 | 0.3630 |
+| first stage only | 0.4152 | 0.3666 | 0.5020 | 0.1630 | 0.1142 | 0.3734 |
+| every state | 0.4385 | 0.3764 | 0.5672 | 0.1761 | 0.1229 | 0.4182 |
+| *secondary:* first stage, all-environment mean | 0.4112 | 0.3711 | 0.4964 | 0.1759 | 0.1489 | 0.3310 |
+| *secondary:* second stage, all-environment mean, every state | 0.4266 | 0.3778 | 0.5451 | 0.1775 | 0.1421 | 0.3735 |
+| *secondary:* all three switched off | 0.4108 | 0.3712 | 0.4949 | 0.1757 | 0.1464 | 0.3375 |
+
+Each choice switched off, minus as published, with the paired 95% interval (10,000
+environment draws, seed 0):
+
+| switched off | 2024 all | 2024 new | 2024 known | folds all | folds new | folds known |
+|---|---:|---:|---:|---:|---:|---:|
+| coupling | **-0.0233** [-0.0305, -0.0164] | -0.0096 [-0.0157, -0.0035] | -0.0654 [-0.0802, -0.0517] | -0.0097 [-0.0165, -0.0031] | -0.0067 [-0.0149, +0.0005] | -0.0394 [-0.0515, -0.0275] |
+| state aggregation | -0.0116 [-0.0286, +0.0030] | +0.0015 [-0.0069, +0.0104] | -0.0212 [-0.0555, +0.0113] | +0.0013 [-0.0213, +0.0255] | +0.0215 [-0.0072, +0.0592] | -0.0498 [-0.0759, -0.0248] |
+| target-state training | -0.0000 [-0.0002, +0.0002] | +0.0001 [-0.0002, +0.0005] | -0.0003 [-0.0007, +0.0001] | +0.0034 [+0.0010, +0.0062] | +0.0020 [-0.0009, +0.0054] | +0.0055 [+0.0027, +0.0081] |
+
+**Verdicts under the registered rule (all rows):**
+- **Coupling is active on 2024.** Without it, 2024 drops by 0.0233, and 20 of 22
+  environments get worse. On history it drops by 0.0097 with the interval below zero.
+  That is short of the registered 0.010, so it **does not hold on history** by the rule.
+  By fold, 2018 is -0.0012 and 2020 -0.0087 (both intervals cross zero), and 2022 is
+  -0.0192 [-0.0263, -0.0124]; 2022 carries the history effect. Most of the coupling's
+  value is on known hybrids (-0.065 on 2024, -0.039 on the folds). On new hybrids it is
+  -0.0096 on 2024 and -0.0067 on the folds (interval crosses zero).
+- **State aggregation is not active.** Its 2024 interval crosses zero. It helps known
+  hybrids (folds -0.050 without it, interval below zero). On new hybrids the
+  all-environment mean is no worse on 2024 (+0.0015) and better on the folds (+0.0215,
+  interval crosses zero).
+- **Target-state training is not active.** Restricting to the target year's states moves
+  2024 by less than 0.0003, and on history it costs a little: training on every state is
+  +0.0034 [+0.0010, +0.0062].
+- Descriptive, not part of the rule: on 2024, starting from the all-switched-off cell,
+  coupling alone adds +0.0158, state means alone +0.0044, and both together +0.0277, so
+  the two work together. On history the pair adds nothing on all rows (0.1757 with
+  neither, 0.1761 with both), coupling alone adds +0.0018, and state means without
+  coupling cost 0.0131 (0.1626).
+
+**Pre-committed next step.** The coupling is the one active choice, so the next
+experiment trains the neural model on MegaSEM second-stage fitted values
+(MixINN-style denoised targets), as one change on control 6156679. Because the effect
+is active on 2024 but not on history, its result is reported as retrospective, with the
+fold result beside it. It needs its own registration first, and nothing is submitted
+here. The targets would come from PARaBra's fit. The model stays neural, as MixINN's
+does with its mixed-model targets, but whether that fits the neural-only decision is
+the user's call.
+
+**Secondary, not registered: what lies under the three choices.** With all three
+switched off, the port is a variance ridge per environment on the author kernel
+(exp(-distance / mean distance) on Euclidean marker distance, used through K Kᵀ). It
+is averaged with equal weight over every history environment, so it gives each hybrid
+one value, the same in every 2024 environment. It scores 0.4108 / 0.3712 / 0.4949 on
+2024. On new hybrids that is within 0.005 of PARaBra (0.3762) and above the neural
+incumbent (0.3425), the July pooled Gaussian kernel (0.2771) and ridge+het (0.2596,
+scored here with `utils/scoring.py`). So PARaBra's structure earns its 2024 edge mostly
+on known hybrids (0.4949 -> 0.5675). Its new-hybrid strength is already present in a
+genotype-only main effect.
+
+The July kernel differs from this cell in several ways at once: a squared-exponential
+kernel on 2,224 markers, one pooled fit on replicate-weighted within-environment
+z-scores, a GCV ridge, and a fit without the 15% LEO environments. This run cannot say
+which of those differences matters. On history the cell does not stand out: its
+fold-mean score on new hybrids is 0.1464, against 0.1491 for ridge+het and 0.1254 for
+transformer 6180656. Like PARaBra's own edge, its 2024 new-hybrid strength is not
+visible in past years. This is a 2024 development read and a candidate for its own
+registration, not a result.
