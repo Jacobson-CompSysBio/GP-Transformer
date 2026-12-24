@@ -18,6 +18,8 @@
 #     CELLS="1 2 3 4 5" sbatch selection_free.slurm
 #     python scripts/average_checkpoints.py --job <job> --seeds 1 2 3 4 5
 #     HYBRID_BAGS=8 CELLS="1 2 3" sbatch selection_free.slurm  # omit a different eighth per seed
+#     TRAINING_TARGETS_PATH=<csv> CELLS="1 2 3" sbatch selection_free.slurm  # fitted values as targets
+#   EXPECTED_CODE_COMMIT=<sha> makes a queued job stop if scripts/ or utils/ changed after submission.
 #   Year-ahead folds (scripts/build_forward_folds.py): train on the years before the fold's year,
 #   score every checkpoint on that year inside train.py. 2024 is not read.
 #     CELLS="1:fwd_2018 1:fwd_2020 1:fwd_2022 2:fwd_2018 2:fwd_2020 2:fwd_2022 3:fwd_2018 3:fwd_2020 3:fwd_2022" \
@@ -70,6 +72,7 @@ export USE_PARENT_EMBEDDINGS=False USE_DUAL_CHANNEL=False
 # The cosine learning-rate schedule spans min(2 x EARLY_STOP, NUM_EPOCHS) = 400 epochs.
 export FULL_DATA=True
 export HYBRID_BAGS="${HYBRID_BAGS:-0}"
+export TRAINING_TARGETS_PATH="${TRAINING_TARGETS_PATH:-}"
 export NUM_EPOCHS="${NUM_EPOCHS:-401}" MIN_EPOCHS="${MIN_EPOCHS:-401}"
 export CHECKPOINT_EPOCHS="${CHECKPOINT_EPOCHS:-25 50 75 100 125 150 175 200 225 250 275 300 325 350 375 400}"
 # Fixed pairs, all plot replicates, shared scorer; observation only, never an epoch selector.
@@ -98,6 +101,13 @@ mkdir -p logs/ckpt_ids logs/run_ids checkpoints data/results
 echo "[INFO] cells: $CELLS | gbs=$GBS gpus=$NGPUS microbatch=$BATCH_SIZE epochs=$NUM_EPOCHS"
 echo "[INFO] objective=$LOSS temperature=$RANKING_TEMPERATURE pair_huber_delta=$PAIR_HUBER_DELTA target_scale=${RANKING_TARGET_SCALE:-training_population_sd}"
 echo "[INFO] code: $(git rev-parse HEAD) $(git status --porcelain --untracked-files=no | wc -l) modified tracked file(s)"
+if [[ -n "${EXPECTED_CODE_COMMIT:-}" ]] && ! git diff --quiet "$EXPECTED_CODE_COMMIT" -- scripts utils; then
+    echo "[ERROR] scripts/ or utils/ differ from $EXPECTED_CODE_COMMIT; not running" >&2
+    exit 3
+fi
+if [[ -n "$TRAINING_TARGETS_PATH" ]]; then
+    echo "[INFO] training targets: $TRAINING_TARGETS_PATH sha256=$(sha256sum "$TRAINING_TARGETS_PATH" | cut -d' ' -f1)"
+fi
 
 common_args() {  # the model arguments train.py and eval.py share
     echo --batch_size $BATCH_SIZE --gbs $GBS --g_enc $G_ENC --e_enc $E_ENC --ld_enc $LD_ENC \

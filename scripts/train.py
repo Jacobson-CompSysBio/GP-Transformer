@@ -216,6 +216,12 @@ def main():
     aux_huber_delta = _get_arg_or_env("aux_huber_delta", "AUX_HUBER_DELTA", 1.0, float)
     if aux_traits_path and not Path(aux_traits_path).exists():
         raise ValueError(f"AUX_TRAITS_PATH does not exist: {aux_traits_path}")
+    # Fitted values that replace the training yields for the pairs a file lists (for example
+    # MegaSEM fits on the training years). The monitor, diagnostics and scored splits keep
+    # the observed yields.
+    training_targets_path = _get_arg_or_env("training_targets_path", "TRAINING_TARGETS_PATH", None, str)
+    if training_targets_path and not Path(training_targets_path).exists():
+        raise ValueError(f"TRAINING_TARGETS_PATH does not exist: {training_targets_path}")
     # Fixed-epoch checkpoints (epoch_XXXX.pt) and training past early stopping. After early
     # stopping fires, best_leo.pt stays at the epoch the recipe would have kept, and training
     # continues until MIN_EPOCHS so the fixed-epoch checkpoints exist for every run.
@@ -331,7 +337,14 @@ def main():
         backtest_fold_id=backtest_fold_id,
         aux_traits_path=aux_traits_path,
         hybrid_bag=hybrid_bag,
+        training_targets_path=training_targets_path,
     )
+    targets_info = None
+    if training_targets_path:
+        targets_info = {"path": str(Path(training_targets_path).resolve()),
+                        "sha256": sha256_file(training_targets_path),
+                        "rows_replaced": int(train_ds.replaced_target_mask.sum()),
+                        "training_rows": len(train_ds)}
     env_scaler = train_ds.scaler
     ranking_target_scale = ranking_loss_scale(args.loss, train_ds.total_series.to_numpy(), args.ranking_target_scale)
     if is_main(rank):
@@ -791,6 +804,7 @@ def main():
                              "huber_delta": huber_delta,
                              "full_data": full_data,
                              "hybrid_bag": bag_info,
+                             "training_targets": targets_info,
                              "backtest_fold_id": backtest_fold_id,
                              "min_epochs": min_epochs,
                              "checkpoint_epochs": sorted(checkpoint_epochs),
@@ -926,6 +940,7 @@ def main():
                 "env_cat_embeddings": (env_categorical_mode == "onehot"),
                 "val_scheme": val_scheme,
                 "hybrid_bag": bag_info,
+                "training_targets": targets_info,
                 "proxy_tester": proxy_tester if val_scheme == "proxy_same_tester" else None,
                 "proxy_holdout_frac": proxy_holdout_frac if val_scheme == "proxy_same_tester" else None,
                 "proxy_validation_mode": proxy_validation_mode,

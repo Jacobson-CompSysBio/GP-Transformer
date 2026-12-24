@@ -111,6 +111,41 @@ class CliDefaultTests(unittest.TestCase):
 
 @unittest.skipIf(not HAS_DATASET_RUNTIME, "torch/transformers are required for dataset tests")
 class DatasetSplitTests(unittest.TestCase):
+    def test_training_targets_replace_listed_pairs_in_training_split_only(self):
+        from utils.dataset import GxE_Dataset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_synthetic_gxe_data(root)
+            for name in ("X_train.csv", "y_train.csv"):  # a second plot of the first pair
+                frame = pd.read_csv(root / name)
+                pd.concat([frame, frame.head(1)], ignore_index=True).to_csv(root / name, index=False)
+            common = dict(data_path=f"{root}/", scale_targets=False, val_scheme="leo",
+                          leo_val_envs={"LOC1_2019"}, leo_train_on_val_envs=True)
+            base = GxE_Dataset(split="train", **common)
+            pairs = base.meta[["Env", "Hybrid"]].drop_duplicates()
+            listed = pairs[pairs.Env != "LOC5_2023"].assign(Yield_Mg_ha=100.0 + np.arange(len(pairs) - 8))
+            path = root / "targets.csv"
+            listed.to_csv(path, index=False)
+
+            train = GxE_Dataset(split="train", training_targets_path=str(path), **common)
+            expected = base.meta[["Env", "Hybrid"]].merge(listed, on=["Env", "Hybrid"], how="left")["Yield_Mg_ha"]
+            replaced = expected.notna().to_numpy()
+            self.assertEqual(int(replaced.sum()), 33)
+            np.testing.assert_array_equal(train.replaced_target_mask, replaced)
+            np.testing.assert_allclose(train.total_series.to_numpy()[replaced], expected.to_numpy()[replaced])
+            np.testing.assert_allclose(train.total_series.to_numpy()[~replaced], base.total_series.to_numpy()[~replaced])
+            self.assertEqual(train.total_series.iloc[0], train.total_series.iloc[-1])
+            np.testing.assert_allclose(train.y_data["Yield_Mg_ha"], base.y_data["Yield_Mg_ha"])
+
+            with self.assertRaises(ValueError):
+                GxE_Dataset(split="val", training_targets_path=str(path), scaler=train.scaler,
+                            parent_vocab=train.parent_vocab, **common)
+            for bad in (pd.concat([listed, listed.head(1)]), listed.assign(Yield_Mg_ha=np.nan)):
+                bad.to_csv(path, index=False)
+                with self.assertRaises(ValueError):
+                    GxE_Dataset(split="train", training_targets_path=str(path), **common)
+
     def test_hybrid_bag_omits_whole_hybrids_before_scaling_and_from_monitor(self):
         from utils.dataset import GxE_Dataset, hybrid_bag_exclusions
 

@@ -2268,3 +2268,64 @@ fold-mean score on new hybrids is 0.1464, against 0.1491 for ridge+het and 0.125
 transformer 6180656. Like PARaBra's own edge, its 2024 new-hybrid strength is not
 visible in past years. This is a 2024 development read and a candidate for its own
 registration, not a result.
+
+## 2026-12-24 - MegaSEM fitted values as training targets [ITERATE: registered before submission]
+
+This is the step the PARaBra ablation pre-committed for its one active choice, the
+coupling. The user asked for the run and approved PARaBra-derived targets for it. The
+model stays neural and nothing else in the recipe changes; PARaBra only supplies the
+targets. The question is whether the neural model can absorb MegaSEM's coupled genetic
+values when they replace observed yields as its training targets.
+
+**The one change.** Each training row's yield is replaced by MegaSEM's second-stage
+fitted value for its (Env, Hybrid) pair, mapped back to that environment's yield scale
+with the mean and SD the port z-scored it by. The targets are
+`data/results/megasem_targets/v1/megasem_targets.csv.gz` (sha256 5049e25e...b3858), built
+by `build_megasem_targets.py` beside it from the port at 0192494, used unchanged.
+- **Fit:** raw 2014-2023 plot yields of every state, second stage. This is the
+  ablation's every-state fit: its 2024 state means equal that cell (0.4385 on 2024) to
+  1.8e-15. It uses every state rather than the target year's states because scope was
+  inactive on 2024 (-0.0000), training on every state was slightly better on history
+  (+0.0034), and the neural model trains on every state.
+- **Coverage:** 141,728 of 143,050 training rows (99.08%), which is 93,282 pairs in 228
+  of 238 environments. The 10 environments under the port's 100-hybrid minimum (1,322
+  rows: IAH1c_2014, NEH3_2017, NEH4_2017, GAH2_2016, GAH2_2017, COH1_2021-2023,
+  NYS1_2020, NYS1_2021) keep their observed yields. Every plot of a pair gets the pair's
+  value.
+- **The targets are shrunken genetic values, not yields.** Their median
+  within-environment r with the observed pair means is 0.42, and their median
+  within-environment SD is 0.34 of the observed one.
+- **Training split only.** The in-sample LEO monitor, the fixed-panel diagnostics and
+  every scored split keep the observed yields (`y_data`). The builder never reads 2024
+  yields.
+- **Code:** `TRAINING_TARGETS_PATH` -> `GxE_Dataset(training_targets_path=...)` ->
+  `replace_training_targets`. The run name gets `fittedtarget+`, and the file's path,
+  hash and replaced-row count go into the W&B config and the checkpoint config. The new
+  test is `test_training_targets_replace_listed_pairs_in_training_split_only`. Suite: 80
+  passed, plus the 2 known failures.
+
+**Runs.** `selection_free.slurm` with the frozen recipe otherwise unchanged (envpcc,
+env_affine, GBS 8192, LR 1e-4, 401 epochs, four nodes, 32 ranks), seeds 1-3. The
+prediction averages checkpoints 25-400 every 25, each scored on 2024 by
+`scripts/eval.py`, and `ANALYZE_2024` compares it with control 6156679 and the
+five-seed 6156679/6193075 incumbent. `EXPECTED_CODE_COMMIT` is set to this commit, so a
+queued job stops if `scripts/` or `utils/` change before it starts. A one-node smoke
+runs first (GBS 2048, three epochs, calibration from epoch 1, checkpoints 1 and 2) to
+check execution and the replaced-row count. It verifies execution only.
+
+**Rule, as in the December 22 objective campaign.** Compare with seeds 1-3 of 6156679 on
+the same 2024 rows.
+- **KEEP** if the all-row standalone gain is at least +0.003 with a positive paired 95%
+  interval (10,000 draws resampling environments and seeds, seed 0).
+- **CUT** if the standalone loses to matched control and no weight in {0.1, 0.25, 0.5}
+  in a blend with the five-seed incumbent improves the incumbent.
+- **ITERATE** otherwise.
+
+New and known hybrids are reported separately. Raw epoch-400 env-MSE is reported
+separately and is not part of the rule; the targets are shrunken, so the calibrated
+scale is expected to change. Also descriptive: within-environment prediction and error
+correlation with PARaBra's every-state predictions, to see whether the model has become
+a copy of MegaSEM. The ablation found coupling active on 2024 but not on history, so any
+gain is reported as retrospective beside the ablation's history result (-0.0097). A
+generalization claim would need fold runs with fold-specific fits, which are not part of
+this registration.

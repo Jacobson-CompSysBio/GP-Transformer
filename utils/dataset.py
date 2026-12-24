@@ -252,6 +252,21 @@ def hybrid_bag_exclusions(history: pd.DataFrame, group: int, groups: int) -> lis
     return sorted(ordered.index[group - 1::groups].tolist())
 
 
+def replace_training_targets(meta: pd.DataFrame, total: pd.Series, path: str) -> tuple[pd.Series, np.ndarray]:
+    """Replace yields with a file's per-(Env, Hybrid) Yield_Mg_ha; rows without a pair keep theirs."""
+    targets = pd.read_csv(path, usecols=["Env", "Hybrid", "Yield_Mg_ha"], dtype={"Env": str, "Hybrid": str})
+    if targets.duplicated(["Env", "Hybrid"]).any():
+        raise ValueError(f"{path}: (Env, Hybrid) pairs must be unique")
+    values = pd.to_numeric(targets["Yield_Mg_ha"], errors="coerce").to_numpy(dtype=float)
+    if not np.isfinite(values).all():
+        raise ValueError(f"{path}: every Yield_Mg_ha must be finite")
+    lookup = pd.Series(values, index=pd.MultiIndex.from_frame(targets[["Env", "Hybrid"]]))
+    rows = pd.MultiIndex.from_arrays([meta["Env"].astype(str).to_numpy(), meta["Hybrid"].astype(str).to_numpy()])
+    replacement = lookup.reindex(rows).to_numpy(dtype=float)
+    replaced = np.isfinite(replacement)
+    return pd.Series(np.where(replaced, replacement, total.to_numpy(dtype=float))), replaced
+
+
 # can use this for both rolling and non-rolling training
 class GxE_Dataset(Dataset):
 
@@ -285,6 +300,7 @@ class GxE_Dataset(Dataset):
                  decomposition_payload: Optional[Dict[str, object]] = None,
                  aux_traits_path: Optional[str] = None,
                  hybrid_bag: Optional[tuple[int, int]] = None,
+                 training_targets_path: Optional[str] = None,
                  ):
         
         """
@@ -327,6 +343,9 @@ class GxE_Dataset(Dataset):
             aux_traits_path (Optional[str]): aux_traits.csv.gz from build_aux_traits.py, the
                 within-environment z-scores of the secondary traits used as auxiliary targets
             hybrid_bag: one-based group to omit and total group count for full-data LEO runs
+            training_targets_path (Optional[str]): CSV of Env, Hybrid, Yield_Mg_ha whose values
+                replace the training split's targets for those pairs (for example MegaSEM fitted
+                values); y_data keeps the observed yields for monitors and diagnostics
         """
         super().__init__()
         self.split = split
@@ -669,6 +688,14 @@ class GxE_Dataset(Dataset):
             raise ValueError("y_* file must contain 'Yield_Mg_ha'.")
         
         total = self.y_data['Yield_Mg_ha'].astype(float)
+        self.training_targets_path = training_targets_path
+        self.replaced_target_mask = np.zeros(len(total), dtype=bool)
+        if training_targets_path is not None:
+            if split != "train":
+                raise ValueError("training targets replace the training split only")
+            total, self.replaced_target_mask = replace_training_targets(self.meta, total, training_targets_path)
+            print(f"[TrainingTargets] {training_targets_path}: replaced {int(self.replaced_target_mask.sum()):,} "
+                  f"of {len(total):,} training rows ({self.replaced_target_mask.mean():.4f})")
         env_key = self.meta['Env'].astype(str).values # length = rows
         ymean = total.groupby(env_key).transform('mean')
         resid = total - ymean
