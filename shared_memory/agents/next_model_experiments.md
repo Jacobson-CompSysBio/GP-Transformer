@@ -2056,3 +2056,39 @@ mixed-model interaction targets with marginal pretraining, one change at a time
 against control 6156679, scored on both the folds and 2024. Treat further loss,
 tokenizer, hyperparameter and multi-objective work as closed unless a specific
 result reopens it.
+
+## 2026-12-23 | Overnight experiments [ITERATE, registered before submission]
+
+The user requested both runs. The neural-only decision stays in effect. The
+retrospective 2024 objective results motivated the calibration check. The
+limited gain from reweighting existing neural recipes motivated the subset test.
+
+**Forward calibration.** Run envpairsoft (temperature 1, scale fitted to each
+training partition) with seeds 1–3 on each of fwd_2018, fwd_2020 and fwd_2022.
+Use only years before the held-out year. Compare to 6180656 on identical rows.
+Primary measure is raw epoch-400 macro env-MSE averaged across seeds, then
+equally across folds. KEEP for calibration study if the paired mean difference
+has a negative 95% upper bound and at least two folds improve. CUT for this
+purpose if the mean is nonnegative. Otherwise ITERATE. Report fixed-checkpoint
+macro env-PCC on all, new and known hybrids separately. A scale gain by itself
+does not replace the ranking recipe.
+
+**2024 subset ensemble.** Use the frozen envpcc transformer. Randomly order
+historical hybrids with random state 0, sort by first year and tester with ties
+in that random order, then assign cyclically to eight groups. Seed s in 1–3
+excludes group s (one-based) across all plots and years. Exclude before any
+scaler fit and remove the same hybrids from the in-sample LEO monitor. Maintain
+18 steps per epoch per rank by reusing shuffled batches from the retained rows.
+Keep the same canonical 2024 truth and novelty definitions for every comparison.
+This pilot estimates the combined effect of subset and initialization variation.
+It cannot separate them. Compare to seeds 1–3 of 6156679 and to the five-seed
+6156679/6193075 equal ensemble. Use the December 22 weights 0, .1, .25, .5
+and the same KEEP/ITERATE/CUT rules (+.003 or more with a positive paired 95%
+interval for KEEP). Check raw epoch-400 MSE separately.
+
+Both jobs use four nodes, 32 ranks, GBS 8192, LR 1e-4, env_affine, 401 epochs
+and fixed rank averages over 25–400 every 25. Use 10,000 bootstrap draws with
+shared environments and independent seed resampling for scale and 2024 ensemble
+comparisons. The forward rank table conditions on the trained ensemble.
+Short one-node checks use GBS 2048, three epochs, calibration from epoch 1 and
+checkpoints 1 and 2. These verify execution only. No training uses 2024 yields.
