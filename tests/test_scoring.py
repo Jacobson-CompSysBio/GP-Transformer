@@ -44,6 +44,8 @@ class ScoringTests(unittest.TestCase):
 
         truth = _frame(ACTUAL, ACTUAL).drop(columns='Pred')
         truth['novel_hybrid'] = truth.Hybrid.isin(['H0/T', 'H2/T'])
+        second = truth.assign(Hybrid=truth.Hybrid.str.replace('/T', '/U'), Actual=truth.Actual + 3)
+        truth = pd.concat([truth, second], ignore_index=True)
         recipes = {}
         for recipe, factor in [('candidate', .17), ('control', -.13), ('wide', .31)]:
             recipes[recipe] = {}
@@ -68,6 +70,10 @@ class ScoringTests(unittest.TestCase):
             expected = macro_mean(per_env_table(on_rows(truth, blend).loc[mask], rank_only=True).pcc.to_numpy())
             actual = scores.loc[scores.model.eq('blend_w0.25') & scores.subset.eq(subset), 'env_pcc'].iloc[0]
             self.assertAlmostEqual(actual, expected, places=10)
+        diagnostics, _ = diagnostic_metrics(on_rows(truth, blend), truth[~truth.novel_hybrid], rank_only=True)
+        expected = diagnostics.set_index('subset').loc['new_hybrid', 'family_centered_env_pcc']
+        actual = scores.loc[scores.model.eq('blend_w0.25') & scores.subset.eq('new_within_tester'), 'env_pcc'].iloc[0]
+        self.assertAlmostEqual(actual, expected, places=10)
         zero = paired[paired.model.eq('blend_w0')]
         self.assertTrue(np.allclose(zero[['difference', 'lo', 'hi', 'bootstrap_sd']], 0., atol=1e-12))
 

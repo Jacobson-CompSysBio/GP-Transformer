@@ -128,6 +128,24 @@ def _wandb_safe_group_name(name: str, limit: int = 128) -> str:
     digest = hashlib.sha1(name.encode("utf-8")).hexdigest()[:8]
     return f"{name[:limit - 9]}-{digest}"
 
+
+def _wandb_panel_metrics(panel, scores, interaction_rows):
+    """Select total-head trends for W&B. Full tables stay with the checkpoint."""
+    prefix = f"diagnostics/{panel}/total"
+    metrics = {}
+    for row in scores.to_dict("records"):
+        if row["subset"] == "all":
+            for key in ("env_pcc", "env_mse", "family_centered_env_pcc", "between_tester_pcc_component"):
+                metrics[f"{prefix}/all/{key}"] = row[key]
+        elif panel == "validation" and row["subset"] == "new_hybrid":
+            metrics[f"{prefix}/new_hybrid/env_pcc"] = row["env_pcc"]
+    for row in interaction_rows:
+        if row["scope"] == "all" and row["status"] == "scored":
+            for key in ("contrast_pcc", "crossover_balanced_accuracy"):
+                metrics[f"{prefix}/interaction_all/{key}"] = row[key]
+    return {key: float(value) for key, value in metrics.items() if np.isfinite(value)}
+
+
 ### main ###
 def main():
     # setup
@@ -1423,20 +1441,11 @@ def main():
                         for scope, values in [("all", rectangles), ("within_tester", rectangles[rectangles.same_tester])]:
                             direct = summarize_interactions(values, rank_only=head == "rank")
                             interaction_rows.append({"scope": scope, **direct})
-                            diagnostic_log.update({
-                                f"diagnostics/{name}/{head}/interaction_{scope}/{key}": value
-                                for key, value in direct.items()
-                                if isinstance(value, (int, float)) and np.isfinite(value)
-                            })
                         pd.DataFrame(interaction_rows).to_csv(f"{stem}_interaction_scores.csv", index=False)
-                        for row in scores.to_dict("records"):
-                            subset = row.pop("subset")
-                            diagnostic_log.update({
-                                f"diagnostics/{name}/{head}/{subset}/{key}": value
-                                for key, value in row.items() if np.isfinite(value)
-                            })
+                        if head == "total":
+                            diagnostic_log.update(_wandb_panel_metrics(name, scores, interaction_rows))
                     print(f"[DIAGNOSTICS] epoch={epoch_num} panel={name} rows={len(frame)} "
-                          f"total_env_pcc={diagnostic_log[f'diagnostics/{name}/total/all/env_pcc']:.5f}", flush=True)
+                          f"total_env_pcc={diagnostic_log.get(f'diagnostics/{name}/total/all/env_pcc', np.nan):.5f}", flush=True)
             if is_main(rank):
                 wandb.log(diagnostic_log)
 

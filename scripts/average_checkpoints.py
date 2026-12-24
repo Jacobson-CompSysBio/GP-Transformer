@@ -31,6 +31,7 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+from utils.data_integrity import split_hybrid_parents  # noqa: E402
 from utils.provenance import git_state, invocation, utc_now, write_json  # noqa: E402
 from utils.scoring import (ModelRuns, align_predictions, build_truth, paired_difference, read_id_env,
                            summarize_model, per_env_table, macro_mean)  # noqa: E402
@@ -107,6 +108,23 @@ def averages(job: str, seeds: list[int], epochs: list[int], fold: str | None) ->
     return zscore_average(list(frames.values())), per_seed
 
 
+def _ensemble_panels(pairs, x):
+    """Keep the registered scores first so their bootstrap draws stay unchanged."""
+    new = pairs.novel_hybrid.to_numpy(dtype=bool)
+    yield "all", pairs, x
+    yield "new", pairs.loc[new], x[new]
+    yield "known", pairs.loc[~new], x[~new]
+
+    # Centering commutes with blending once the full-environment weights are fixed.
+    novel = pairs.loc[new].copy()
+    _, tester = split_hybrid_parents(novel.Hybrid)
+    groups = [novel.Env, tester]
+    predictions = pd.DataFrame(x[new], index=novel.index)
+    novel["Actual"] -= novel.groupby(groups).Actual.transform("mean")
+    predictions -= predictions.groupby(groups).transform("mean")
+    yield "new_within_tester", novel, predictions.to_numpy()
+
+
 def ensemble_comparison(truth, recipes, candidate, control, matched_seeds, incumbents, *,
                         weights=(0., .1, .25, .5), n_boot=10_000, seed=0):
     """Recompute rank ensembles after resampling recipe seeds and environments.
@@ -163,15 +181,13 @@ def ensemble_comparison(truth, recipes, candidate, control, matched_seeds, incum
 
     scores, differences, details = [], [], []
     max_error = 0.
-    for subset in ("all", "new", "known"):
-        mask = (np.ones(len(pairs), dtype=bool) if subset == "all"
-                else pairs.novel_hybrid.to_numpy() == (subset == "new"))
+    for subset, panel, values in _ensemble_panels(pairs, x):
         included, covariances, cov_y, var_y = [], [], [], []
         for e, env in enumerate(environments):
-            selected = mask & pairs.Env.eq(env).to_numpy()
+            selected = panel.Env.eq(env).to_numpy()
             if not selected.any():
                 continue
-            a, y = x[selected], pairs.Actual.to_numpy()[selected]
+            a, y = values[selected], panel.Actual.to_numpy()[selected]
             a, y = a - a.mean(axis=0), y - y.mean()
             included.append(e)
             covariances.append(a.T @ a / len(y))
@@ -191,11 +207,11 @@ def ensemble_comparison(truth, recipes, candidate, control, matched_seeds, incum
             scores.append({"model": name, "subset": subset, "env_pcc": point,
                            "bootstrap_sd": float(samples.std(ddof=1)),
                            "lo": float(np.quantile(samples, .025)), "hi": float(np.quantile(samples, .975))})
-            predictions = np.empty(len(pairs))
+            predictions = np.empty(len(panel))
             for e, env in enumerate(environments):
-                take = pairs.Env.eq(env).to_numpy()
-                predictions[take] = x[take] @ full[0, e]
-            direct = macro_mean(per_env_table(pairs.loc[mask].assign(Pred=predictions[mask]), rank_only=True).pcc.to_numpy())
+                take = panel.Env.eq(env).to_numpy()
+                predictions[take] = values[take] @ full[0, e]
+            direct = macro_mean(per_env_table(panel.assign(Pred=predictions), rank_only=True).pcc.to_numpy())
             max_error = max(max_error, abs(direct - point))
             if abs(direct - point) > 1e-10:
                 raise RuntimeError(f"{name}/{subset}: ensemble moments disagree with shared scorer")
@@ -351,6 +367,7 @@ def main(argv: list[str] | None = None) -> int:
             "bootstrap": "shared environment draws; independently resampled training seeds within recipes; "
                          "recompute every recipe and incumbent normalization from exact centered moments",
             "matched_control": "candidate seeds only; independently resampled from incumbent-control seed draws",
+            "new_within_tester": "diagnostic only, centering new-hybrid yields and predictions by environment and tester",
             "shared_scorer_max_error": error, "rank_only": True, "disposition": disposition,
             "keep_rule": "all-row increment over incumbent >=0.003 with positive paired 95% interval, standalone or ensemble",
             "calibration": "raw epoch-400 descriptive check only; rank-normalized ensemble has no yield-scale MSE",

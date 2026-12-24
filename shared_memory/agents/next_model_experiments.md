@@ -1625,3 +1625,166 @@ The original `scores.csv` conditions on the fixed trained ensemble and should
 not replace the seed-inclusive uncertainty. No rank-normalized ensemble gets
 a yield-scale MSE claim. Submission/settings/source receipts:
 `logs/objectives_2024_campaign.json` and `logs/objectives_2024_smoke_submissions.json`.
+
+### 2026-12-22 | Soft pairwise on 2024 [ITERATE, retain incumbent]
+
+At 21:02 EST only **6217422** had finished all three seeds and the registered
+analysis (exit 0:0, 5h00m29s). **6217448** (ListNet) was evaluating seed 2 and
+**6217504** (pair Huber) was queued. Defer both dispositions until their full
+results exist. These jobs run from the frozen a9b29c9 snapshot.
+
+**Decision.** Keep the equal control/Wide & Deep ensemble as the ranking
+reference. Its 0.42098 leaves 0.02902 to the requested 0.45 milestone and
+0.03702 to the repo's 0.458 threshold. These are retrospective 2024 results.
+All 96 candidate and matched-control files passed alignment and finiteness
+checks on 9,486 rows in 22 environments. The table uses fixed checkpoints
+25–400 every 25 epochs and reports macro env-PCC ± bootstrap SD. The 10,000
+draws resample environments and recipe seeds as registered. Intervals are
+conditional on the choices examined on 2024.
+
+| Rank ensemble | All | New | Known | New, centered by tester |
+|---|---:|---:|---:|---:|
+| Matched control 6156679, seeds 1–3 | 0.40148 ± 0.01721 | 0.31506 ± 0.01911 | 0.62389 ± 0.03271 | 0.28306 ± 0.01794 |
+| Soft pairwise 6217422, seeds 1–3 | 0.40513 ± 0.02072 | 0.32930 ± 0.02405 | 0.62588 ± 0.03243 | 0.30045 ± 0.02530 |
+| Incumbent 6156679 + 6193075, five seeds each | 0.42098 ± 0.01896 | 0.34470 ± 0.01998 | 0.62369 ± 0.03331 | 0.32186 ± 0.02036 |
+| 75% incumbent + 25% soft pairwise | 0.42243 ± 0.01864 | 0.34683 ± 0.01975 | 0.62798 ± 0.03259 | 0.32218 ± 0.02003 |
+
+Soft pairwise beats matched control by +0.00364 ± 0.01484, paired 95%
+interval [−0.02869, +0.02903]. Its three individual checkpoint averages
+score 0.37887, 0.41219 and 0.37109 (seed SD 0.02183). New-hybrid gain over
+matched control is +0.01424 ± 0.01937 [−0.02607, +0.04784]. The fixed-ensemble
+interval in `paired.csv` excludes zero here, but allowing for training seeds
+changes that conclusion. Candidate weights 0.1, 0.25 and 0.5 give 0.42198,
+0.42243 and 0.42025. The largest increment over the incumbent is +0.00144
+± 0.00282 [−0.00426, +0.00652], positive in 13/22 environments. It misses
+both KEEP criteria. Within-tester new-hybrid PCC at that weight changes by
+only +0.00032 ± 0.00389 [−0.00720, +0.00760].
+
+**Calibration and interaction checks.** At raw epoch 400, mean macro env-MSE
+across seeds is 10.70334 for soft pairwise vs 12.92691 for matched control
+(seed SDs 1.08861 and 1.09886). The paired difference is −2.22357 ± 1.16856
+[−4.84689, −0.20551] using shared environments and independent recipe seeds.
+The normalized rank blend has no yield-scale MSE. On 4,224 observed new-hybrid
+rectangles at epoch 400, soft pairwise contrast PCC is 0.00542 ± 0.06770
+[−0.13614, +0.13380] and crossover balanced accuracy is 0.49889 ± 0.01332.
+The endpoint/seed bootstrap is approximate. These noisy field contrasts give
+little evidence that the synthetic crossover improvement transferred.
+
+**What to test next.** New hybrids account for 8,314 rows (87.6%). PHP02
+accounts for 4,598 and LH287 for 3,716. LH287 never appears as a tester in
+training. Keep the between-family ranking signal while improving the order
+of new lines inside families. Grouping by tester *and* novelty in each
+environment decomposes the incumbent's PCC into 0.20566 ± 0.01296 between
+groups, 0.20505 ± 0.01408 within new groups and 0.01028 ± 0.00207 within
+known groups. Each term uses the full environment's PCC denominator.
+For a uniform increase in new-hybrid family-centered PCC, the multiplier is
+the product of the two new-group residual norms divided by that denominator,
+averaging 0.63394 ± 0.01364. Holding norms, group means and known rankings
+fixed, closing 0.02902 requires about **+0.0458** centered PCC (0.322 to
+0.368). This sensitivity calculation describes one path to 0.45.
+
+**Superseded proposal.** The history review below parks the proposed
+auxiliary rank loss. It would have centered predictions and targets within
+each training (environment, tester) group with four or more distinct hybrids
+and added pooled residual PCC per environment to the primary rank objective.
+Replaying the existing sampler at epochs
+0/200/400 for seeds 1–3 gives eligible groups for 79.0% of plot draws and
+99.4% of local environment batches. This
+proposal used 2024 outcomes. No training change or additional run was made.
+
+**Local outputs and verification.** Under
+`data/results/checkpoint_selection_2024/objectives_20261222/`, the original
+`envpairsoft_j6217422/` is unchanged. The reanalysis in
+`review_j6217422/ensemble/` adds `new_within_tester` after the three registered
+subsets. Normalization still uses the full environment, and only all-row
+scores determine disposition. All original score, difference and per-env
+rows reproduced exactly. Four centered scores agreed with the separate
+diagnostic scorer within 1.2e-16. See `review_j6217422/verification.json`,
+`epoch400/interaction_scores.csv`, `incumbent_sensitivity_and_raw_mse.csv`,
+`training_trajectory.csv` and `training_tester_support.csv` under that review.
+
+**W&B [KEEP].** Five training runs had 476 diagnostic keys each, including
+352 interaction fields. Replay of all 85 saved panel epochs yields 12 keys
+per full-data run and matches the retained final W&B values. A separate
+offline W&B run verified the epoch axis and final summary. New-hybrid PCC
+adds one key on validation panels containing new hybrids. Full local files
+remain available. Existing and queued jobs retain their snapshot's logging.
+See `logs/gxe_review_wandb_{replay,offline}.log`. The suite before and after
+had 77 passes and the same two failures in the decomposition loader and
+proxy-split scaler fixture, recorded in
+`logs/gxe_diagnostics_review_{before,after}_rocm.log`.
+
+### 2026-12-22 | Prior attempts and new directions for 0.45
+
+**PARK the family-centered auxiliary as the next experiment.** The exact
+pooled residual formula was absent from the history I checked, but its
+mechanism overlaps with three previous tests. Job 4969466 added a softmax
+over tester-group losses (PHP02, LH287, other) to the weather model. The
+W10004 BLUE experiment centered a correction by environment and tester on
+top of a frozen predictor (5053219, evaluation 5053966). The later
+family-preserving SNP blend also tested this division of labor. The recovered
+three-seed result is **0.42379 ± 0.01883**, paired gain **+0.00280 ± 0.00123**
+[+0.00050, +0.00527] over the incumbent. It was exploratory and below the
++0.003 margin. See `next_model_20261221/snpaff_3seed_latest/{manifest.json,paired.csv,scores.csv}`
+under `data/results/checkpoint_selection_2024/`.
+
+**History checked.** The 424 commits reachable from local and remote-tracking
+refs through aa89638, the two checkouts' logs and the shared results tree
+include more attempts than the current training flags suggest. Older screens
+span different input versions, stopping rules and seed counts. Their presence
+establishes prior work, and their scores cannot all be compared directly.
+
+| Area | Already attempted or screened | Where to check |
+|---|---|---|
+| Genetics and families | Parent/dominance tokens, tester conditioning, GCA/SCA, parental reconstruction, GRMs, physical and locus tokenizers, Wide & Deep | 313febb decision log, `parental_decomposition/`, `w10004_parent_gate_campaigns/`, December results above |
+| Environment and interaction | Reaction norms, SINN decomposition, weather sidecars, site tokens, soil, factorized G×E, environment residuals, FiLM and MoE rank adapters, marker crosses, environment-set ranking | 313febb, `rank_adapter/`, `env_residual/`, `soilgrids_rootzone/`, `neural_rank/`, jobs 5117602/3 |
+| Architecture and supervision | Marker patches, dual cross-attention, Mamba, Perceiver, attentive pooling, multitrait pretraining, secondary losses, local/global PCC, MSE, contrastive and subgroup losses, soft pairwise | `architecture_rank/`, `perceiver_eval/`, 5154886, 6208638, 6217422 |
+| Data and evaluation | Replicate means, balanced validation, spatial BLUE, external traits and founders, ridge/heterozygosity, kernels, LightGBM, PARaBra, LEO/LYGO/cohort and forward validation, reweighting and fixed checkpoint blends | `dataset_ablations/`, `public_feature_neural/`, `kernel_baselines/`, `cv00_cohort_experiments.md`, cv00-cohort decision log |
+
+Tester conditioning 4962905 timed out before 2024 scoring. Dense-marker
+pilot files document feasibility work. TabM and masked-marker pretraining
+appear in proposals, with no completed field comparison found here. Hard
+pairwise was screened synthetically. ListNet 6217448 and pair Huber 6217504
+already belong to the current field campaign.
+
+**First choice for a distinct experiment.** Train on observed changes in yield
+gaps. For two hybrids A/B grown in two environments E/F, match the predicted
+and observed values of `(A−B in E) − (A−B in F)`. This removes additive
+hybrid and environment effects. The February consistency code (5eb3edd)
+favored similar predictions in similar environments. The December pairwise
+losses compare hybrids inside a single environment. Commit 363eb5f introduced
+the four-observation contrast for diagnostics. I found no training run using
+the measured contrast as the supervision target.
+
+**Training-only feasibility check [KEEP as a diagnostic].** On 2014–2023
+data I split replicated plots in each hybrid/environment cell into disjoint
+halves by shuffling with seeds 1, 2, 3 and assigning alternate rows. Restrict
+each same-season environment pair to hybrids in their first recorded year
+with at least two plots per cell and require at least 12 such shared hybrids.
+This leaves 3,218 hybrids in 1,037 environment pairs across 145 environments.
+Correlation between halves is **0.469 ± 0.034** for mean gaps and
+**0.248 ± 0.032** [0.186, 0.309] for gap changes. Limiting comparisons to
+same-tester hybrids gives **0.179 ± 0.034** [0.113, 0.245] for changes across
+1,000 eligible environment pairs. I averaged sign-symmetric second moments
+over hybrid pairs, splits and then environment pairs, with equal weight per
+environment pair. SD and intervals use 10,000 environment endpoint bootstrap
+draws (seed 0), conditional on these hybrids and partitions. Split seeds are
+plot assignments. There were no fitted models. Shared field effects can
+contribute to agreement, and transfer to new hybrids remains untested.
+
+Existing local batches contain even one such first-year rectangle in only
+38.4% of batches **before** requiring replication (seeds 1–3, epochs 0/200/400,
+32 ranks). A sampler comparison should come first. Match two environments
+on observed hybrids with fixed optimizer budget and ordinary env-PCC, then
+compare the same batches with the additional contrast term on the rank
+output. Keep calibration fixed. Evaluate macro env-PCC, new-hybrid contrast
+skill and raw env-MSE separately. Receipts are in
+`logs/gxe_history_replicate_firstyear.log` and `logs/gxe_history_batch_rectangles.csv`.
+
+**Independent second option.** A neural predictor could read earlier trial
+records at inference. Learn to weight historical hybrids' environment-centered
+yields from marker and environment similarities. Prior genotype kNN probes,
+kernel regressions and the unlabeled candidate-set ranker are relevant
+comparators. Hold out the query season and all query hybrids from the
+historical context during training and evaluation. Use shuffled historical
+yields as a negative control. Neither proposal has been launched.
