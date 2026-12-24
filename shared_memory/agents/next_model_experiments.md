@@ -1788,3 +1788,124 @@ kernel regressions and the unlabeled candidate-set ranker are relevant
 comparators. Hold out the query season and all query hybrids from the
 historical context during training and evaluation. Use shuffled historical
 yields as a negative control. Neither proposal has been launched.
+
+### 2026-12-23 | ListNet and pair Huber on 2024 [CUT both for ranking]
+
+Both remaining jobs of the registered campaign finished from the frozen a9b29c9
+snapshot: **6217448** (ListNet, exit 0:0, 4h56m08s, ended 22:48:56 on 12-22) and
+**6217504** (pair Huber, exit 0:0, 4h54m08s, ended 03:43:36 on 12-23). Each ran
+all three seeds and all sixteen registered checkpoints, and each ran the
+automatic seed-inclusive analysis. All 96 candidate and matched-control
+prediction files per job passed alignment and finiteness checks on the canonical
+9,486 rows in 22 environments. The registered read is the equal-weight average of
+within-environment z-scored predictions over checkpoints 25-400 and seeds 1-3,
+with 10,000 environment x recipe-seed bootstrap draws, seed 0.
+
+| rank ensemble | all | new | known |
+|---|---:|---:|---:|
+| matched control 6156679, seeds 1-3 | 0.40148 | 0.31506 | 0.62389 |
+| soft pairwise 6217422 | 0.40513 | 0.32930 | 0.62588 |
+| **ListNet 6217448** | **0.37640** | **0.32563** | **0.58240** |
+| **pair Huber 6217504** | **0.39058** | **0.31267** | **0.61182** |
+| incumbent 6156679 + 6193075, five seeds each | 0.42098 | 0.34470 | 0.62369 |
+
+Candidate minus matched control, all rows: ListNet **-0.02508
+[-0.04950, +0.00196]**, bootstrap SD 0.01291; pair Huber **-0.01091
+[-0.03016, +0.01084]**, SD 0.01002. Neither reaches -0.02 with an interval
+excluding zero, so neither establishes harm under the registered rule, but
+neither comes near the +0.003 KEEP gate. Per-seed checkpoint averages are
+0.36394/0.37837/0.35562 (ListNet) and 0.38702/0.37764/0.37099 (pair Huber).
+
+Registered global candidate weights against the incumbent give, on all rows,
+ListNet 0.42168/0.42063/0.41288 and pair Huber 0.42077/0.41927/0.41355 at
+0.1/0.25/0.5. The best increment is ListNet at weight 0.1, **+0.00070
+[-0.00143, +0.00317]**, SD 0.00116. Both miss the gate. Pair Huber's analysis
+printed CUT, because no positive weight improves the incumbent's point score and
+its standalone model loses to matched control. ListNet keeps positive point
+increments at 0.1 and 0.25, so the literal CUT condition is unmet for it; we CUT
+it anyway on the ranking question, for the reason below, and record that as a
+judgement rather than the registered arithmetic.
+
+**ListNet's shape is the informative part.** It is the only run in this campaign
+that gains on new hybrids (**+0.01058 [-0.01269, +0.03970]**) while losing
+clearly on known hybrids (**-0.04149 [-0.07266, -0.01221]**, the only interval in
+the campaign that excludes zero). New hybrids are 87.6% of rows, yet the
+all-row score still falls, because known hybrids carry 0.62 PCC against the new
+hybrids' 0.33. A distributional objective over each environment's whole score
+vector appears to spend known-hybrid separation on new-hybrid ranking. That
+trade is not the one this benchmark rewards.
+
+At raw epoch 400, macro env-MSE is 12.73934 +/- 0.73780 seed SD for ListNet and
+12.33954 +/- 1.18081 for pair Huber, against matched control 12.92691 +/-
+1.09886; soft pairwise remains the only objective with a clear scale gain
+(10.70334, paired -2.22357 [-4.84689, -0.20551]). The rank-normalized ensembles
+have no yield-scale MSE. Outputs:
+`data/results/checkpoint_selection_2024/objectives_20261222/{envlistnet_j6217448,envpairhuber_j6217504}/`.
+
+**Campaign disposition.** All three magnitude-sensitive objectives passed the
+synthetic planted-interaction transfer control and none of them transfers to
+2024. Keep the three losses implemented; do not promote any of them into the
+recipe. The incumbent stays **0.42098**. Treat the synthetic crossover suite as
+a diagnostic of pure env-PCC, not as a screen that predicts 2024 ranking.
+
+### 2026-12-23 | The ensemble route is exhausted [CUT ensembling as a path to 0.45]
+
+Exploratory 2024 development read, after the user asked for next steps toward
+0.45; no training ran and no recipe changed. Rebuilt the checkpoint-and-seed
+averaged rank predictions of all eight trained recipes from their saved files and
+reproduced every logged standalone all-row score exactly; the reconstructed
+incumbent agrees with its registered value to 1.4e-4. Scripts and output:
+`data/results/checkpoint_selection_2024/ensemble_ceiling_20261223/`.
+
+| construction | all | new | known |
+|---|---:|---:|---:|
+| incumbent, control + Wide & Deep | 0.42112 | 0.34250 | 0.62551 |
+| equal weight over all eight recipes | 0.41558 | 0.33824 | 0.62843 |
+| greedy forward selection with replacement, 12 picks on 2024 | 0.42345 | 0.34664 | 0.63139 |
+| greedy re-selected without the scored environment (leave-one-env-out) | **0.42104** | | |
+| **NNLS weights fit on the 2024 labels themselves** | **0.42325** | 0.34812 | |
+
+The greedy selection picks wide_deep x4, control x3, softpair x2, snpres x2,
+listnet x1 and gains +0.0023 over the incumbent. When the same greedy procedure
+re-runs for each environment without that environment in its objective, the
+macro score is 0.42104, which is the two-model incumbent. That gain is selection
+noise, not an ensemble effect.
+
+The NNLS row is the decisive one. Fitting non-negative weights directly against
+the within-environment z-scored 2024 yields is an overfit upper bound on *any*
+non-negative weighting of these members, and it reaches only 0.42325. Adding
+the non-neural references (ridge, ridge+het, heterozygosity alone, tester mean)
+as candidate members leaves that bound unchanged to five decimals and NNLS gives
+every one of them exactly zero weight: the neural models already carry that
+information. A fixed blend of the incumbent with any of them at weights
+0.1/0.25/0.5 only loses (best 0.41943, het-only at 0.1). Equal weighting of all
+eight is worse than the incumbent, because the weak members are not independent
+enough to pay for their error.
+
+Mean within-environment prediction correlation with the control explains why:
+wide_deep 0.785, snpres 0.839, listnet 0.902, softpair 0.959, pairhuber 0.960,
+bs2048 0.982, auxtrait 0.984. Every blend in the top eight pairs contains
+wide_deep. The only diversity this project has generated came from adding an
+additive linear path over the same markers, not from any loss or tokenizer
+change.
+
+**Disposition: CUT ensembling of existing recipes as a route to the target.**
+Keep the incumbent as the reporting reference. A new candidate is worth training
+only if it is expected to be decorrelated from the control for a structural
+reason, and its ensemble increment should be reported, but no reweighting or
+member-selection search over what is already trained can close the remaining
+0.029. These are retrospective 2024 development numbers; the bound is specific
+to these members and this metric.
+
+**Context for the target.** Nine one-change treatments now sit between -0.025
+and +0.004 of matched control on all rows, with paired interval half-widths near
++/-0.026, so the campaign cannot resolve an effect the size of the gap it is
+chasing. `selection_free_protocol.md` records that the competition's official
+winner (PARaBra) scored 0.437 and that 385 of 450 W&B runs logged a 2024 score
+between 2025-10 and 2026-10. The 0.458 target therefore sits above any published
+result on this benchmark, and the incumbent 0.42098 is the running maximum of a
+search that has read 2024 hundreds of times, so its expected value on untouched
+data is lower. The year-ahead folds say the transformer trails ridge+het on new
+hybrids by -0.024 [-0.044, -0.002]. Any further pursuit of 0.45 should be
+reported with that framing, and a candidate should have to agree on the forward
+folds and 2024 before it is believed.
