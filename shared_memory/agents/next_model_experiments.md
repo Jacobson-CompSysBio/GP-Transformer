@@ -2329,3 +2329,22 @@ a copy of MegaSEM. The ablation found coupling active on 2024 but not on history
 gain is reported as retrospective beside the ablation's history result (-0.0097). A
 generalization claim would need fold runs with fold-specific fits, which are not part of
 this registration.
+
+### Smoke and submission, 2026-12-24 [ITERATE: main run queued]
+
+- First smoke **6227195** (debug QoS, 30 minutes) timed out before training finished.
+  Lustre metadata was slow that morning: the eight ranks spent about 26 minutes
+  importing Python from the shared environment, and `import torch` on a login node did
+  not finish in five minutes. Before the limit it printed the registered replaced-row
+  count, 141,728 of 143,050 training rows (0.9908). Its W&B run `iticitd7` is a crashed
+  smoke, not a result.
+- Rerun **6227298**, the same settings with a two-hour limit, completed exit 0:0 in
+  8m41s at code 34d79f7 with no modified tracked files. Every rank replaced 141,728
+  rows, the three epochs had finite losses, and both checkpoints were scored on 2024 and
+  published (W&B `jiuzkrf6`). Its three-epoch scores check execution only.
+- Main **6227197** (`megasem-target-2024`, seeds 1-3, `ANALYZE_2024=True`, output
+  `data/results/checkpoint_selection_2024/megasem_targets_20261224/analysis`) was
+  submitted with `afterok` on 6227195 and repointed to `afterok` on 6227298. It waits
+  behind pairsoft-fwd 6225818, because the extended QoS runs one job per user.
+
+The recipe, the targets file and the rule are unchanged.
