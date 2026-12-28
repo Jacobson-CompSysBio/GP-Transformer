@@ -2633,3 +2633,24 @@ control instead of the incumbent and left out the ensemble clause.
 choices examined on 2024. The ablation found the coupling inactive on history
 (-0.0097). A generalization claim needs forward folds with fold-specific fits, which
 this entry does not register.
+
+### Smoke and submission, 2026-12-27 [ITERATE: main runs queued]
+
+- **Smoke 6240403** (Run B settings, debug QoS) completed 0:0 in 7m13s at 5a2cba3 with no
+  modified tracked files and the registered targets hash.
+  - All eight ranks reported the second target on 141,728 of 143,050 training rows
+    (0.9908). No row was replaced in the main target.
+  - The run name carries `distill+`. The W&B config (`v4o9y2rj`) records the path, hash,
+    covered rows and weight 1.0.
+  - The three epochs had finite losses. In the last logged step, `train_loss/distill`
+    was 0.401 against 0.789 for the main env-PCC term, and the total equals the sum of
+    the logged terms.
+  - Both checkpoints were scored on 2024. These three-epoch scores check execution
+    only.
+- **Run B, 6240404** (`twotarget-2024`). Submitted with `afterok` on the smoke; started
+  22:57 at 5a2cba3. Output: `data/results/checkpoint_selection_2024/two_target_20261227/analysis`.
+- **Run A, 6240405** (`megasem-centered-2024`). Submitted with `afterok` on the smoke and
+  `after` on 6240404. It waits for the extended QoS's one-job-per-user slot. Output:
+  `data/results/checkpoint_selection_2024/megasem_targets_v2_20261227/analysis`.
+
+The recipe, the targets file and the rule are as registered.
