@@ -87,6 +87,22 @@ def aux_trait_loss(pred, target, mask, delta: float = 1.0):
     return (per_entry * mask).sum() / observed.clamp_min(1.0)
 
 
+def masked_ranking_term(loss_function, pred, target, mask, env_id):
+    """The ranking loss on the rows a mask keeps, for a second target such as distillation values.
+
+    Rows without that target drop out instead of being filled. Every environment loss here uses
+    local batch statistics only, so ranks may keep different rows without breaking DDP. Returns a
+    zero scalar that still carries a gradient when the mask keeps nothing.
+    """
+    pred = pred.reshape(-1)
+    keep = mask.reshape(-1).to(pred.device).bool()
+    if not bool(keep.any()):
+        return pred.sum() * 0.0
+    value, _ = loss_function(pred[keep], target.reshape(-1).to(pred.device)[keep],
+                             env_id=env_id.reshape(-1).to(pred.device)[keep])
+    return value
+
+
 ### per-env losses ###
 ENV_RANKING_OBJECTIVES = ("envpairsoft", "envlistnet", "envpairhuber", "envpairhard")
 

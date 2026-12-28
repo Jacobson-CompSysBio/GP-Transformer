@@ -32,6 +32,7 @@ from utils.loss import (
     envwise_mse,
     envwise_ccc,
     aux_trait_loss,
+    masked_ranking_term,
 )
 from utils.utils import *
 from utils.utils import EnvStratifiedSampler, str2bool
@@ -222,6 +223,14 @@ def main():
     training_targets_path = _get_arg_or_env("training_targets_path", "TRAINING_TARGETS_PATH", None, str)
     if training_targets_path and not Path(training_targets_path).exists():
         raise ValueError(f"TRAINING_TARGETS_PATH does not exist: {training_targets_path}")
+    # A second training target (for example MegaSEM fitted values) for the pairs a file lists: the
+    # ranking loss toward it is added with DISTILL_WEIGHT; the main target stays the observed yield.
+    distill_targets_path = _get_arg_or_env("distill_targets_path", "DISTILL_TARGETS_PATH", None, str)
+    distill_weight = _get_arg_or_env("distill_weight", "DISTILL_WEIGHT", 1.0, float)
+    if distill_targets_path and not Path(distill_targets_path).exists():
+        raise ValueError(f"DISTILL_TARGETS_PATH does not exist: {distill_targets_path}")
+    if distill_targets_path and not (math.isfinite(distill_weight) and distill_weight > 0.0):
+        raise ValueError(f"DISTILL_WEIGHT must be finite and positive with DISTILL_TARGETS_PATH, got {distill_weight}")
     # Fixed-epoch checkpoints (epoch_XXXX.pt) and training past early stopping. After early
     # stopping fires, best_leo.pt stays at the epoch the recipe would have kept, and training
     # continues until MIN_EPOCHS so the fixed-epoch checkpoints exist for every run.
@@ -338,6 +347,7 @@ def main():
         aux_traits_path=aux_traits_path,
         hybrid_bag=hybrid_bag,
         training_targets_path=training_targets_path,
+        distill_targets_path=distill_targets_path,
     )
     targets_info = None
     if training_targets_path:
@@ -345,6 +355,12 @@ def main():
                         "sha256": sha256_file(training_targets_path),
                         "rows_replaced": int(train_ds.replaced_target_mask.sum()),
                         "training_rows": len(train_ds)}
+    distill_info = None
+    if distill_targets_path:
+        distill_info = {"path": str(Path(distill_targets_path).resolve()),
+                        "sha256": sha256_file(distill_targets_path),
+                        "rows_covered": int(train_ds.distill_mask.sum()),
+                        "training_rows": len(train_ds), "weight": distill_weight}
     env_scaler = train_ds.scaler
     ranking_target_scale = ranking_loss_scale(args.loss, train_ds.total_series.to_numpy(), args.ranking_target_scale)
     if is_main(rank):
@@ -805,6 +821,7 @@ def main():
                              "full_data": full_data,
                              "hybrid_bag": bag_info,
                              "training_targets": targets_info,
+                             "distill_targets": distill_info,
                              "backtest_fold_id": backtest_fold_id,
                              "min_epochs": min_epochs,
                              "checkpoint_epochs": sorted(checkpoint_epochs),
@@ -941,6 +958,7 @@ def main():
                 "val_scheme": val_scheme,
                 "hybrid_bag": bag_info,
                 "training_targets": targets_info,
+                "distill_targets": distill_info,
                 "proxy_tester": proxy_tester if val_scheme == "proxy_same_tester" else None,
                 "proxy_holdout_frac": proxy_holdout_frac if val_scheme == "proxy_same_tester" else None,
                 "proxy_validation_mode": proxy_validation_mode,
@@ -1117,6 +1135,16 @@ def main():
                     _debug_sync_probe(True, rank, "rank_pred", rank_pred)
                     _debug_sync_probe(True, rank, "total_pred", total_pred)
                 loss_total, loss_parts = loss_function(rank_pred, y_true, env_id=env_id)
+
+                # The same ranking loss toward the second target, on the rows that have one.
+                if train_ds.has_distill_targets:
+                    distill_term = masked_ranking_term(
+                        loss_function, rank_pred,
+                        yb["y_distill"].to(device, non_blocking=True).float(),
+                        yb["distill_mask"].to(device, non_blocking=True), env_id,
+                    )
+                    loss_total = loss_total + distill_weight * distill_term
+                    loss_parts["distill"] = float(distill_term.detach())
 
                 # Secondary traits pull on the shared representation only; the yield head is
                 # untouched, so a trait can inform the encoder without entering the prediction.

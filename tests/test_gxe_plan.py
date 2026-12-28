@@ -146,6 +146,49 @@ class DatasetSplitTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     GxE_Dataset(split="train", training_targets_path=str(path), **common)
 
+    def test_distill_targets_add_a_masked_second_target_in_training_split_only(self):
+        import torch
+        from utils.dataset import GxE_Dataset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_synthetic_gxe_data(root)
+            common = dict(data_path=f"{root}/", val_scheme="leo",
+                          leo_val_envs={"LOC1_2019"}, leo_train_on_val_envs=True)
+            base = GxE_Dataset(split="train", scale_targets=True, **common)
+            pairs = base.meta[["Env", "Hybrid"]].drop_duplicates()
+            listed = pairs[pairs.Env != "LOC5_2023"].assign(Yield_Mg_ha=100.0 + np.arange(len(pairs) - 8))
+            path = root / "distill.csv"
+            listed.to_csv(path, index=False)
+
+            train = GxE_Dataset(split="train", scale_targets=True, distill_targets_path=str(path), **common)
+            expected = base.meta[["Env", "Hybrid"]].merge(listed, on=["Env", "Hybrid"], how="left")["Yield_Mg_ha"]
+            covered = expected.notna().to_numpy()
+            np.testing.assert_array_equal(train.distill_mask, covered)
+            # The main target and its scaler are those of a run without the file.
+            np.testing.assert_allclose(train.total_series, base.total_series)
+            scaler = base.label_scalers["total"]
+            self.assertEqual((train.label_scalers["total"].mean, train.label_scalers["total"].std),
+                             (scaler.mean, scaler.std))
+            np.testing.assert_allclose(train.distill_series.to_numpy()[covered],
+                                       scaler.transform(expected.to_numpy()[covered]), rtol=1e-6)
+
+            first = int(np.flatnonzero(covered)[0])
+            last = int(np.flatnonzero(~covered)[0])
+            _, y = train[first]
+            self.assertTrue(bool(y["distill_mask"].item()))
+            np.testing.assert_allclose(float(y["y_distill"]), train.distill_series.iloc[first], rtol=1e-6)
+            self.assertEqual(y["distill_mask"].dtype, torch.bool)
+            _, y = train[last]
+            self.assertFalse(bool(y["distill_mask"].item()))
+            _, y = base[first]
+            self.assertNotIn("y_distill", y)
+
+            with self.assertRaises(ValueError):
+                GxE_Dataset(split="val", scale_targets=True, distill_targets_path=str(path),
+                            scaler=train.scaler, y_scalers=train.label_scalers,
+                            parent_vocab=train.parent_vocab, **common)
+
     def test_hybrid_bag_omits_whole_hybrids_before_scaling_and_from_monitor(self):
         from utils.dataset import GxE_Dataset, hybrid_bag_exclusions
 
@@ -802,6 +845,28 @@ class LossBehaviorTests(unittest.TestCase):
 
         self.assertEqual(float(loss), 0.0)
         self.assertTrue(torch.isfinite(pred.grad).all())
+
+    def test_masked_ranking_term_scores_only_rows_with_the_second_target(self):
+        import torch
+        from utils.loss import build_loss, masked_ranking_term
+
+        loss_function = build_loss("envpcc")
+        pred = torch.tensor([0.1, 0.9, 0.4, 0.3, 0.8, 0.2, 0.5, 0.7, 0.6, 0.0], requires_grad=True)
+        target = torch.tensor([1.0, 3.0, 2.0, 5.0, 4.0, 9.0, 7.0, 8.0, 6.0, -50.0])
+        env_id = torch.tensor([0, 0, 0, 0, 0, 1, 1, 1, 1, 1])
+        # The last row has no second target: its filled value must not reach the loss.
+        mask = torch.tensor([True] * 9 + [False])
+
+        term = masked_ranking_term(loss_function, pred, target, mask, env_id)
+        expected, _ = loss_function(pred[:9], target[:9], env_id=env_id[:9])
+        self.assertAlmostEqual(float(term), float(expected), places=6)
+        term.backward()
+        self.assertEqual(float(pred.grad[9]), 0.0)
+        self.assertTrue(torch.isfinite(pred.grad).all())
+
+        empty = masked_ranking_term(loss_function, pred, target, torch.zeros(10, dtype=torch.bool), env_id)
+        self.assertEqual(float(empty), 0.0)
+        self.assertTrue(empty.requires_grad)
 
 
 if __name__ == "__main__":

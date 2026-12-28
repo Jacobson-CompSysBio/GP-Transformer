@@ -301,6 +301,7 @@ class GxE_Dataset(Dataset):
                  aux_traits_path: Optional[str] = None,
                  hybrid_bag: Optional[tuple[int, int]] = None,
                  training_targets_path: Optional[str] = None,
+                 distill_targets_path: Optional[str] = None,
                  ):
         
         """
@@ -346,6 +347,9 @@ class GxE_Dataset(Dataset):
             training_targets_path (Optional[str]): CSV of Env, Hybrid, Yield_Mg_ha whose values
                 replace the training split's targets for those pairs (for example MegaSEM fitted
                 values); y_data keeps the observed yields for monitors and diagnostics
+            distill_targets_path (Optional[str]): CSV of Env, Hybrid, Yield_Mg_ha giving a second
+                training target for those pairs (y_distill, with distill_mask marking the rows it
+                covers), scaled like y; the main target is unchanged
         """
         super().__init__()
         self.split = split
@@ -696,6 +700,17 @@ class GxE_Dataset(Dataset):
             total, self.replaced_target_mask = replace_training_targets(self.meta, total, training_targets_path)
             print(f"[TrainingTargets] {training_targets_path}: replaced {int(self.replaced_target_mask.sum()):,} "
                   f"of {len(total):,} training rows ({self.replaced_target_mask.mean():.4f})")
+        self.distill_targets_path = distill_targets_path
+        self.has_distill_targets = distill_targets_path is not None
+        self.distill_mask = np.zeros(len(total), dtype=bool)
+        distill = None
+        if self.has_distill_targets:
+            if split != "train":
+                raise ValueError("distillation targets apply to the training split only")
+            # Rows the file does not list keep their main target here; distill_mask drops them.
+            distill, self.distill_mask = replace_training_targets(self.meta, total, distill_targets_path)
+            print(f"[DistillTargets] {distill_targets_path}: second target on {int(self.distill_mask.sum()):,} "
+                  f"of {len(total):,} training rows ({self.distill_mask.mean():.4f})")
         env_key = self.meta['Env'].astype(str).values # length = rows
         ymean = total.groupby(env_key).transform('mean')
         resid = total - ymean
@@ -715,10 +730,13 @@ class GxE_Dataset(Dataset):
                 self.label_scalers = y_scalers
             
             total = pd.Series(self.label_scalers['total'].transform(total.values))
+            if distill is not None:
+                distill = pd.Series(self.label_scalers['total'].transform(distill.values))
             ymean = pd.Series(self.label_scalers['ymean'].transform(ymean.values))
             resid = pd.Series(self.label_scalers['resid'].transform(resid.values))
 
         self.total_series = total.reset_index(drop=True)
+        self.distill_series = distill.reset_index(drop=True) if distill is not None else None
         self.env_mean = ymean.reset_index(drop=True)
         self.residual = resid.reset_index(drop=True)
 
@@ -861,6 +879,9 @@ class GxE_Dataset(Dataset):
             if self.has_aux_traits:
                 y_dict["aux"] = torch.tensor(self.aux_values.iloc[index].values, dtype=torch.float32)
                 y_dict["aux_mask"] = torch.tensor(self.aux_mask.iloc[index].values, dtype=torch.float32)
+            if self.has_distill_targets:
+                y_dict["y_distill"] = torch.tensor([self.distill_series.iloc[index]], dtype=torch.float32)
+                y_dict["distill_mask"] = torch.tensor([bool(self.distill_mask[index])], dtype=torch.bool)
             if self.has_decomposition:
                 y_dict["g_hat"] = torch.tensor([self.decomp_g.iloc[index]], dtype=torch.float32)
                 y_dict["e_hat"] = torch.tensor([self.decomp_e.iloc[index]], dtype=torch.float32)
@@ -883,6 +904,9 @@ class GxE_Dataset(Dataset):
         if self.has_aux_traits:
             targets["aux"] = torch.tensor(self.aux_values.iloc[index].values, dtype=torch.float32)
             targets["aux_mask"] = torch.tensor(self.aux_mask.iloc[index].values, dtype=torch.float32)
+        if self.has_distill_targets:
+            targets["y_distill"] = torch.tensor([self.distill_series.iloc[index]], dtype=torch.float32)
+            targets["distill_mask"] = torch.tensor([bool(self.distill_mask[index])], dtype=torch.bool)
         if self.has_decomposition:
             targets["g_hat"] = torch.tensor([self.decomp_g.iloc[index]], dtype=torch.float32)
             targets["e_hat"] = torch.tensor([self.decomp_e.iloc[index]], dtype=torch.float32)

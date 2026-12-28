@@ -282,6 +282,7 @@ def make_run_name(args) -> str:
         envcat += "fulldata+"
     envcat += "auxtrait+" if _get_arg_env("aux_traits_path", "AUX_TRAITS_PATH", None, str) else ""
     envcat += "fittedtarget+" if _get_arg_env("training_targets_path", "TRAINING_TARGETS_PATH", None, str) else ""
+    envcat += "distill+" if _get_arg_env("distill_targets_path", "DISTILL_TARGETS_PATH", None, str) else ""
 
     if (not full_transformer) and (args.gxe_enc in ["tf", "mlp", "cnn"]):
         gxe = f"{args.gxe_enc}+"

@@ -19,6 +19,8 @@
 #     python scripts/average_checkpoints.py --job <job> --seeds 1 2 3 4 5
 #     HYBRID_BAGS=8 CELLS="1 2 3" sbatch selection_free.slurm  # omit a different eighth per seed
 #     TRAINING_TARGETS_PATH=<csv> CELLS="1 2 3" sbatch selection_free.slurm  # fitted values as targets
+#     DISTILL_TARGETS_PATH=<csv> CELLS="1 2 3" sbatch selection_free.slurm   # + ranking loss toward them
+#       (DISTILL_WEIGHT, default 1.0, weights that second term; the main target stays the yield)
 #   EXPECTED_CODE_COMMIT=<sha> makes a queued job stop if scripts/ or utils/ changed after submission.
 #   Year-ahead folds (scripts/build_forward_folds.py): train on the years before the fold's year,
 #   score every checkpoint on that year inside train.py. 2024 is not read.
@@ -73,6 +75,7 @@ export USE_PARENT_EMBEDDINGS=False USE_DUAL_CHANNEL=False
 export FULL_DATA=True
 export HYBRID_BAGS="${HYBRID_BAGS:-0}"
 export TRAINING_TARGETS_PATH="${TRAINING_TARGETS_PATH:-}"
+export DISTILL_TARGETS_PATH="${DISTILL_TARGETS_PATH:-}" DISTILL_WEIGHT="${DISTILL_WEIGHT:-1.0}"
 export NUM_EPOCHS="${NUM_EPOCHS:-401}" MIN_EPOCHS="${MIN_EPOCHS:-401}"
 export CHECKPOINT_EPOCHS="${CHECKPOINT_EPOCHS:-25 50 75 100 125 150 175 200 225 250 275 300 325 350 375 400}"
 # Fixed pairs, all plot replicates, shared scorer; observation only, never an epoch selector.
@@ -107,6 +110,9 @@ if [[ -n "${EXPECTED_CODE_COMMIT:-}" ]] && ! git diff --quiet "$EXPECTED_CODE_CO
 fi
 if [[ -n "$TRAINING_TARGETS_PATH" ]]; then
     echo "[INFO] training targets: $TRAINING_TARGETS_PATH sha256=$(sha256sum "$TRAINING_TARGETS_PATH" | cut -d' ' -f1)"
+fi
+if [[ -n "$DISTILL_TARGETS_PATH" ]]; then
+    echo "[INFO] distillation targets: $DISTILL_TARGETS_PATH weight=$DISTILL_WEIGHT sha256=$(sha256sum "$DISTILL_TARGETS_PATH" | cut -d' ' -f1)"
 fi
 
 common_args() {  # the model arguments train.py and eval.py share

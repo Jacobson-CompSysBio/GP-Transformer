@@ -2489,3 +2489,147 @@ difference is below zero in every fold (−0.006, −0.012 and −0.006). As reg
 scale gain does not replace the ranking recipe. On history it reproduces the 12-22
 calibration result on 2024 (−2.224 [−4.847, −0.206]). Output is in
 `data/results/average_checkpoints/6225818_vs_6180656_folds/`.
+
+## 2026-12-27 - Centered MegaSEM targets, and one model trained on both targets [ITERATE: registered before submission]
+
+The user approved the target rebuild and both runs on 12-27. The model stays neural. As
+in the 12-24 registration, the PARaBra port only supplies training targets, and nothing
+from it runs at prediction time.
+
+**Corrected targets, v2.** `data/results/megasem_targets/v2/megasem_targets.csv.gz`
+(sha256 4ecd18f4...6a9c) is built by the `build_megasem_targets.py` beside it. It uses
+the same port (0192494) and the same fit as v1: every state, second stage, phi 1.0,
+100-hybrid minimum.
+
+The one change: each environment's fitted z values are shifted by a constant. After
+the shift, their mean over the hybrids the environment was fit on equals the response
+mean over those hybrids. That mean is not exactly 0, because the port z-scores over
+every hybrid with complete plots before it keeps the genotyped ones; its largest
+absolute value is 0.060. The removed constants over the 262 fitted environments have
+mean 5.143 z, SD 4.047 and range -5.710 to +15.803.
+
+Gates (all passed; the build stops if one fails):
+- **Fit reproduces the ablation's every-state cell:** 1.8e-15 (limit 1e-4). z
+  recompute: 0.0.
+- **Centered fitted mean vs response mean,** per environment: at most 1.5e-15.
+- **Target mean vs observed mean** over each environment's fitted hybrids: at most
+  5.3e-15 (limit 1e-6).
+- **v2 minus v1 is constant within each environment:** spread at most 2.5e-14 (limit
+  1e-6), with identical pair coverage. Within-environment order, and so env-PCC toward
+  the targets, is unchanged.
+
+Over the training pairs, each environment's mean target now sits within 0.0079 Mg/ha
+(median; largest 0.167) of its mean observed pair yield. For v1 the gap averaged 9.04
+Mg/ha. Everything else matches v1:
+- coverage: 141,728 of 143,050 rows, 93,282 pairs, 228 of 238 environments;
+- median within-environment r with observed pair means: 0.419;
+- median SD ratio: 0.342;
+- the same 10 small environments keep observed yields.
+
+The ablation and v1 were built on login03 with 64 OpenBLAS threads, and so was v2
+(27 s). A first attempt on a debug compute node (srun 6240306, 56 threads, 15 min)
+failed the ablation gate at 8.0e-4: the port's float32 kernel gives machine- and
+thread-dependent results at that level. Both logs are filed beside the targets.
+
+**Code: a masked second target.**
+- `DISTILL_TARGETS_PATH` -> `GxE_Dataset(distill_targets_path=...)` gives each
+  training row a second target, `y_distill`, scaled with the main target's label scaler,
+  and a `distill_mask` marking the rows the file lists.
+- `masked_ranking_term` (`utils/loss.py`) applies the run's ranking loss to the masked
+  rows only. Like the main term, each rank uses its own batch statistics. `train.py`
+  adds it, weighted by `DISTILL_WEIGHT`, right after the main ranking term.
+- The main target, the label scaler, the env_affine calibration terms (CCC and Huber),
+  the monitors and every scored split keep observed yields. Non-training splits refuse
+  the file.
+- The run name gets `distill+`. The file's path, hash, covered rows and weight go into
+  the W&B config and the checkpoint config.
+- New tests: `test_masked_ranking_term_scores_only_rows_with_the_second_target` and
+  `test_distill_targets_add_a_masked_second_target_in_training_split_only`. Suite: 82
+  passed, plus the 2 known failures.
+
+**Run A, centered rerun (`megasem-centered-2024`).** This is 6227197's recipe with
+`TRAINING_TARGETS_PATH` set to the v2 file; nothing else changes.
+- **What the change touches.** Env-PCC cannot see a per-environment constant, so the
+  ranking term is 6227197's. The change reaches the model only through the label
+  scaler, env_affine calibration from epoch 150, and the 10% joint gradient into the
+  trunk after epoch 250.
+- **Question.** How much of 6227197's result came from the offset, and what
+  calibration the corrected targets give.
+- **Reported, descriptive:**
+  - the paired difference against 6227197 (`average_checkpoints.py --control-job
+    6227197`, separate output directory; the disposition comes from the analysis
+    against 6156679);
+  - raw epoch-400 env-MSE, split into its bias and within-environment parts, against
+    matched control and 6227197;
+  - similarity to PARaBra.
+
+**Run B, two targets (`twotarget-2024`).** This is the control recipe (6156679) with
+`DISTILL_TARGETS_PATH` set to the v2 file and `DISTILL_WEIGHT=1.0`.
+- **The loss** is env-PCC toward observed yields on every row, plus 1.0 times env-PCC
+  toward the v2 targets on the 141,728 rows they cover. The recipe's contrastive,
+  calibration and MoE terms are unchanged. The main target stays the observed yield,
+  so this is the one change against matched control.
+- **Target version.** v1 and v2 differ by a constant per environment, so they would
+  give the same second term. v2 is used because it is the corrected file.
+- **Weight.** 1.0 puts both terms on an equal footing. It was not tuned.
+- **Question.** Can one model trained on both signals keep control's known-hybrid
+  accuracy and gain MegaSEM's new-hybrid structure? The 50% blend did both (0.43497),
+  but with two model families.
+- **Reported, descriptive:**
+  - against Run A (the same targets as the only target vs as a second one);
+  - against PARaBra's every-state predictions (0.43848 all, 0.37635 new, 0.56716
+    known), paired over the 22 environments with 10,000 draws resampling environments
+    and Run B's seeds (seed 0). This comparison is descriptive and not a disposition;
+  - new and known hybrids separately;
+  - raw epoch-400 env-MSE against matched control;
+  - similarity to PARaBra.
+
+**Rule: the December 22 rule as `scripts/average_checkpoints.py` applies it (unchanged
+since 9f1951c).** Each run is compared with seeds 1-3 of 6156679 (matched control) and
+with the five-seed 6156679 + 6193075 incumbent, on the same 2024 rows. The intervals
+come from 10,000 draws resampling environments and seeds (seed 0).
+- **KEEP for ranking study** if the standalone, or a registered ensemble, improves on
+  the incumbent by at least +0.003 with a positive paired 95% interval. The registered
+  ensembles are the blends with the incumbent at weight 0.1, 0.25 and 0.5.
+- **CUT** if the standalone loses to matched control and no positive weight improves
+  the incumbent's point score.
+- **ITERATE** otherwise.
+
+Reporting:
+- The standalone and ensemble criteria are reported separately, and the disposition is
+  the one the script prints.
+- The standalone against matched control is also reported, as a descriptive result.
+- A ranking KEEP is not a calibration claim; raw epoch-400 env-MSE is reported
+  separately.
+
+This states the rule in full. The 12-24 sentence compared the standalone with matched
+control instead of the incumbent and left out the ensemble clause.
+
+**Expectations, written before any result.**
+- **Run A:** all-row ranking within about 0.01 of 6227197 (0.41775), because the
+  ranking term is unchanged and calibration reaches the trunk only at 10% after epoch
+  250. Raw epoch-400 env-MSE near matched control's 12.9 rather than 65.9, with the
+  bias part near control's 9.1.
+- **Run B:** known hybrids near control (0.62), new hybrids between control (0.315)
+  and 6227197 (0.351), and all rows between 0.40 and the blend's 0.435. A standalone
+  at or above the blend would mean one model holds both signals. Beating PARaBra
+  (0.4385) on all rows is the goal, but I do not expect this run to do it.
+
+**Execution.**
+- **Code.** The commit that adds this entry. Both jobs set `EXPECTED_CODE_COMMIT` to
+  it, and `scripts/` and `utils/` stay unchanged until both finish.
+- **Smoke.** A one-node debug smoke of Run B runs first (GBS 2048, three epochs,
+  calibration from epoch 1, checkpoints 1 and 2). It checks that every rank reports the
+  second target on 141,728 of 143,050 rows and that `distill` appears among finite
+  loss parts. It verifies execution only.
+- **Main jobs.** Both run on four nodes in the extended QoS, seeds 1-3, with
+  `ANALYZE_2024=True`, and wait for the smoke (`afterok`). The extended QoS runs one job
+  per user, so Run B goes first and Run A follows it (`after`). Each takes about 5 h.
+- **Outputs:**
+  - `data/results/checkpoint_selection_2024/megasem_targets_v2_20261227/analysis/`
+  - `data/results/checkpoint_selection_2024/two_target_20261227/analysis/`
+
+**Scope.** Both runs give retrospective 2024 development results, conditional on the
+choices examined on 2024. The ablation found the coupling inactive on history
+(-0.0097). A generalization claim needs forward folds with fold-specific fits, which
+this entry does not register.
