@@ -2348,3 +2348,144 @@ this registration.
   behind pairsoft-fwd 6225818, because the extended QoS runs one job per user.
 
 The recipe, the targets file and the rule are unchanged.
+
+### Outcome, 2026-12-27 [ITERATE: new hybrids +0.036 and known −0.050; the standalone misses the registered rule and the blend meets the December 22 ensemble criterion; the targets carried an environment-level offset]
+
+**Run.** **6227197** completed 0:0 in 4h50m34s (12-24 22:58 to 12-25 03:49) at c92e64d,
+whose `scripts/` and `utils/` equal 34d79f7, with no modified tracked files and the
+registered targets hash. Every rank replaced 141,728 of 143,050 training rows. All 96
+candidate and matched-control prediction files aligned to the 9,486 rows in 22
+environments and were finite. At the user's request it ran before pairsoft-fwd (nice
+45,000 on 6225818, which started 37 s after this job ended).
+
+**Ranking, 2024 retrospective.** Rank ensembles over checkpoints 25–400 every 25, macro
+env-PCC ± bootstrap SD (10,000 draws resampling environments and seeds, seed 0).
+
+| Rank ensemble | All | New | Known | New, centered by tester |
+|---|---:|---:|---:|---:|
+| Matched control 6156679, seeds 1–3 | 0.40148 ± 0.01721 | 0.31506 ± 0.01911 | 0.62389 ± 0.03271 | 0.28306 ± 0.01794 |
+| MegaSEM targets 6227197, seeds 1–3 | 0.41775 ± 0.01854 | 0.35060 ± 0.02154 | 0.57425 ± 0.03066 | 0.30582 ± 0.01716 |
+| Incumbent 6156679 + 6193075, five seeds each | 0.42098 ± 0.01896 | 0.34470 ± 0.01998 | 0.62369 ± 0.03331 | 0.32186 ± 0.02036 |
+| 50% incumbent + 50% MegaSEM targets | 0.43497 ± 0.01851 | 0.36245 ± 0.02086 | 0.61481 ± 0.03186 | 0.32527 ± 0.01890 |
+
+On the same rows and novelty definition, PARaBra's every-state predictions score 0.43848
+all, 0.37635 new and 0.56716 known.
+- Against matched control: all +0.01626 [−0.00411, +0.04582], new +0.03554
+  [+0.01391, +0.06938], known −0.04964 [−0.07895, −0.02581], new within tester
+  +0.02276 [+0.00556, +0.04798].
+- Against the incumbent: standalone −0.00324 [−0.02698, +0.01995]. Blend weights 0.1,
+  0.25 and 0.5 give +0.00505 [+0.00256, +0.00812], +0.01067 [+0.00437, +0.01823] and
+  +0.01398 [+0.00148, +0.02815]. At 0.5 the blend gains on new hybrids (+0.01775
+  [+0.00394, +0.03471]) and gives up a little on known (−0.00888 [−0.01928, +0.00016]).
+- Seed checkpoint averages score 0.40623, 0.41652 and 0.41244 on all rows.
+
+**Disposition.** The 12-24 KEEP sentence requires the standalone all-row gain over
+matched control to be at least +0.003 with a positive paired interval. The gain is
++0.01626, but its interval includes zero. The standalone does not lose to matched
+control, so it is not CUT: **ITERATE**. The registration also says the rule is "as in
+the December 22 objective campaign". That rule, which `average_checkpoints.py` applies
+unchanged, also counts "a registered ensemble increment over the incumbent of at least
++0.003 with a positive paired 95% interval". All three blend weights meet it, so the
+script printed KEEP for ranking study. I left that clause out when writing the 12-24
+sentence. The disposition follows the stricter sentence as written; under the cited
+December 22 rule the blend is KEEP for ranking study. Both readings are retrospective
+2024 development results, conditional on the choices examined on 2024, and the ablation
+found the coupling inactive on history (−0.0097).
+
+**Calibration, descriptive.** Raw epoch-400 macro env-MSE is 65.861 (seed SD 4.520)
+against 12.927 (1.099) for matched control. Split per environment, the mean squared
+bias is 62.542 against 9.118 and the within-environment part 3.319 against 3.808. The
+model predicts 2024 environments 6.83 Mg/ha too high on average (control −0.61), and
+its within-environment spread is 0.73 of the observed (control 0.97).
+
+**Defect: the targets carried an environment-level offset.** In the port's second stage
+(`fit_variance_ridge_primal`, 0192494), the latent features are centered on the
+observed hybrids for fitting, but predictions use the uncentered features (`predict @
+coefficients + intercept`). Each environment's fitted values therefore carry their own
+constant. Env-PCC ignores it, and so did the builder's gate, its median
+within-environment r (0.42) and its SD ratio (0.34). Over the 228 fitted environments
+the mean fitted z is 5.12 (SD 4.10, range −5.71 to +15.80). That puts target means
+9.04 Mg/ha above the observed environment means on average (SD 7.51, range −10.55 to
++31.16). The registered formula, environment mean plus SD times fitted z, was applied
+as stated, but its premise that fitted z is centered within each environment was false.
+The ranking loss is invariant to a constant per environment, so the within-environment
+structure the model learned is MegaSEM's. The offsets entered through env_affine
+calibration (from epoch 150), within-environment CCC (0.10) and Huber (0.02), whose
+gradient reaches the shared trunk at 10% after epoch 250. The calibration above is
+therefore invalid, and the ranking result carries a confound this run cannot size.
+
+**Similarity to PARaBra, registered descriptive.** Mean over 22 environments of the
+within-environment correlation with PARaBra's every-state predictions. Errors are
+z-scored predictions minus z-scored observed pair means.
+
+| Model | Prediction r | Error r | Error r, known hybrids |
+|---|---:|---:|---:|
+| Matched control, seeds 1–3 | 0.741 | 0.773 | 0.630 |
+| Wide & Deep 6193075, five seeds | 0.739 | 0.772 | 0.678 |
+| Incumbent | 0.783 | 0.805 | 0.667 |
+| MegaSEM targets, seeds 1–3 | 0.867 | 0.883 | 0.847 |
+| 50% blend | 0.855 | 0.868 | 0.776 |
+
+The model moved toward MegaSEM without becoming a copy. It stays below its teacher on
+all rows (0.418 against 0.438) and new hybrids (0.351 against 0.376), and reaches the
+teacher's level on known hybrids (0.574 against 0.567), where its errors now follow the
+teacher's (0.630 to 0.847).
+
+**Reading.** Fitted values carry MegaSEM's new-hybrid structure into a neural model.
+Among the December treatments compared with this control, it is the first whose
+new-hybrid gain on 2024 excludes zero. It also inherits MegaSEM's known-hybrid
+weakness, likely because each training hybrid's own record is replaced by its fitted
+value. The 50% blend gains because the two recipes are complementary: observed yields
+serve known hybrids and fitted values serve new ones. Distillation alone stays below its
+teacher, so a single model that beats PARaBra needs both signals.
+
+**Next, not registered.**
+1. Rebuild the targets with each environment's fitted values centered on the hybrids it
+   was fit on. Gate: within-environment r = 1 with v1, and target means equal to the
+   observed means.
+2. Rerun the same three seeds to size the offset's effect on ranking and to recheck
+   calibration.
+3. Register a two-target run: envpcc on observed yields plus envpcc toward the
+   corrected fitted values.
+
+A generalization claim still needs forward folds with fold-specific fits. Outputs are in
+`data/results/checkpoint_selection_2024/megasem_targets_20261224/analysis/` and
+`.../parabra_similarity/` (`compare_with_parabra.py`, `similarity.csv`,
+`similarity_per_env.csv`, `calibration_epoch400.csv`, `target_env_offsets.csv`,
+`run.log`). The rebuilt ensembles reproduce the analysis env-PCC to 5.1e-5.
+
+### Outcome of the 2026-12-23 overnight runs, logged 2026-12-27 [bag8 CUT; soft pairwise forward KEEP for calibration study, not a ranking recipe]
+
+Logged from each job's own analysis output. The session that registered them (848497f)
+had not logged them.
+
+**2024 subset ensemble, bag8-2024 6225824.** Completed 0:0 in 4h47m10s (12-24 00:13 to
+05:00) at 5a3fb79 with no modified tracked files. It scores 0.39190 on all rows against
+0.40148 for matched control.
+- Against matched control: all −0.00958 [−0.03825, +0.01280], new −0.00529
+  [−0.04424, +0.02755], known −0.01073 [−0.04116, +0.00611].
+- Against the incumbent: −0.02908 [−0.06002, −0.01404]. Every blend weight lowers its
+  point score (−0.00019, −0.00159 and −0.00705 at 0.1, 0.25 and 0.5).
+
+Both CUT conditions hold, and the script printed CUT: **CUT**. Bagging decorrelated the
+members a little: their within-environment error r fell from 0.939 to 0.921, and the
+averaging gain rose from +0.010 to +0.013. That is less than each member lost to the
+smaller training set (seed-paired differences −0.0185, −0.0184 and −0.0011). Raw
+epoch-400 env-MSE is 12.423 (seed SD 0.902) against 12.927 (1.099), descriptive.
+Diagnostics are in `data/results/checkpoint_selection_2024/hybrid_bagging_20261224/`.
+
+**Forward calibration, pairsoft-fwd 6225818.** Completed 0:0 in 6h52m19s (12-25 03:49
+to 10:42) from the frozen snapshot `runtime/gxe-pairfwd-20261224-d9a5236` at d9a5236,
+with all nine cells done. Raw epoch-400 macro env-MSE, averaged over seeds and then
+equally over folds, is 10.816 against 12.978 for 6180656: −2.162 ± 0.936 [−4.171,
+−0.478]. By fold: fwd_2018 −1.033 [−2.950, +0.473], fwd_2020 −1.945 [−5.679, +1.118]
+and fwd_2022 −3.509 [−8.001, −0.207]. The upper bound is negative and all three folds
+improve: **KEEP for calibration study**.
+
+Ranking moves the other way. Fixed-checkpoint macro env-PCC against 6180656, fold mean
+with an environment bootstrap conditional on the trained ensembles: all −0.008 [−0.012,
+−0.004], new −0.004 [−0.009, +0.002], known −0.013 [−0.021, −0.005]. The all-row
+difference is below zero in every fold (−0.006, −0.012 and −0.006). As registered, the
+scale gain does not replace the ranking recipe. On history it reproduces the 12-22
+calibration result on 2024 (−2.224 [−4.847, −0.206]). Output is in
+`data/results/average_checkpoints/6225818_vs_6180656_folds/`.
