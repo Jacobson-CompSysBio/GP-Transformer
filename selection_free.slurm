@@ -17,7 +17,6 @@
 #   2024:  each run's 16 checkpoints are scored on 2024 by scripts/eval.py.
 #     CELLS="1 2 3 4 5" sbatch selection_free.slurm
 #     python scripts/average_checkpoints.py --job <job> --seeds 1 2 3 4 5
-#     HYBRID_BAGS=8 CELLS="1 2 3" sbatch selection_free.slurm  # omit a different eighth per seed
 #     TRAINING_TARGETS_PATH=<csv> CELLS="1 2 3" sbatch selection_free.slurm  # fitted values as targets
 #     DISTILL_TARGETS_PATH=<csv> CELLS="1 2 3" sbatch selection_free.slurm   # + ranking loss toward them
 #       (DISTILL_WEIGHT, default 1.0, weights that second term; the main target stays the yield)
@@ -56,10 +55,9 @@ export G_ENCODER_TYPE=moe MOE_NUM_EXPERTS=8 MOE_TOP_K=2 MOE_SHARED_EXPERT=True
 export MOE_EXPERT_HIDDEN_DIM=256 MOE_SHARED_EXPERT_HIDDEN_DIM=256 MOE_LOSS_WEIGHT=0.01
 export G_LAYERS=1 LD_LAYERS=1 MLP_LAYERS=1 GXE_LAYERS=1 HEADS=4 EMB_SIZE=256 DROPOUT=0.15
 export G_INPUT_TYPE=tokens ENV_CATEGORICAL_MODE=drop SCALE_TARGETS=False
-export SNP_TOKENIZER="${SNP_TOKENIZER:-shared}"
 export GBS="${GBS:-8192}" LR="${LR:-1e-4}" WEIGHT_DECAY=1e-5 EARLY_STOP=200
 export LOSS="${LOSS:-envpcc}" LOSS_WEIGHTS="${LOSS_WEIGHTS:-1.0}" ENV_STRATIFIED=True MIN_SAMPLES_PER_ENV=32
-export RANKING_TEMPERATURE="${RANKING_TEMPERATURE:-1.0}" PAIR_HUBER_DELTA="${PAIR_HUBER_DELTA:-1.0}"
+export RANKING_TEMPERATURE="${RANKING_TEMPERATURE:-1.0}"
 export CONTRASTIVE_MODE=e CONTRASTIVE_WEIGHT=0.1 CONTRASTIVE_TEMPERATURE=0.1 CONTRASTIVE_SIM_TYPE=grm
 export CONTRASTIVE_LOSS_TYPE=mse ENV_CONTRASTIVE_WEIGHT=0.1 ENV_CONTRASTIVE_TEMPERATURE=0.5
 export CONTRASTIVE_WARMUP_EPOCHS=50 CONTRASTIVE_RAMP_EPOCHS=50
@@ -73,7 +71,6 @@ export USE_PARENT_EMBEDDINGS=False USE_DUAL_CHANNEL=False
 ### selection-free schedule ###
 # The cosine learning-rate schedule spans min(2 x EARLY_STOP, NUM_EPOCHS) = 400 epochs.
 export FULL_DATA=True
-export HYBRID_BAGS="${HYBRID_BAGS:-0}"
 export TRAINING_TARGETS_PATH="${TRAINING_TARGETS_PATH:-}"
 export DISTILL_TARGETS_PATH="${DISTILL_TARGETS_PATH:-}" DISTILL_WEIGHT="${DISTILL_WEIGHT:-1.0}"
 export NUM_EPOCHS="${NUM_EPOCHS:-401}" MIN_EPOCHS="${MIN_EPOCHS:-401}"
@@ -102,7 +99,7 @@ rm -rf "$MIOPEN_USER_DB_PATH" && mkdir -p "$MIOPEN_USER_DB_PATH"
 mkdir -p logs/ckpt_ids logs/run_ids checkpoints data/results
 
 echo "[INFO] cells: $CELLS | gbs=$GBS gpus=$NGPUS microbatch=$BATCH_SIZE epochs=$NUM_EPOCHS"
-echo "[INFO] objective=$LOSS temperature=$RANKING_TEMPERATURE pair_huber_delta=$PAIR_HUBER_DELTA target_scale=${RANKING_TARGET_SCALE:-training_population_sd}"
+echo "[INFO] objective=$LOSS temperature=$RANKING_TEMPERATURE target_scale=${RANKING_TARGET_SCALE:-training_population_sd}"
 echo "[INFO] code: $(git rev-parse HEAD) $(git status --porcelain --untracked-files=no | wc -l) modified tracked file(s)"
 if [[ -n "${EXPECTED_CODE_COMMIT:-}" ]] && ! git diff --quiet "$EXPECTED_CODE_COMMIT" -- scripts utils; then
     echo "[ERROR] scripts/ or utils/ differ from $EXPECTED_CODE_COMMIT; not running" >&2
@@ -120,9 +117,9 @@ common_args() {  # the model arguments train.py and eval.py share
         --gxe_enc $GXE_ENC --wg $WG --full_transformer $FULL_TRANSFORMER --num_epochs $NUM_EPOCHS \
         --lr $LR --weight_decay $WEIGHT_DECAY --dropout $DROPOUT --early_stop $EARLY_STOP \
         --g_layers $G_LAYERS --ld_layers $LD_LAYERS --mlp_layers $MLP_LAYERS --gxe_layers $GXE_LAYERS \
-        --heads $HEADS --emb_size $EMB_SIZE --g_input_type $G_INPUT_TYPE --snp_tokenizer $SNP_TOKENIZER \
+        --heads $HEADS --emb_size $EMB_SIZE --g_input_type $G_INPUT_TYPE \
         --env_categorical_mode $ENV_CATEGORICAL_MODE --loss $LOSS --loss_weights $LOSS_WEIGHTS \
-        --ranking_temperature $RANKING_TEMPERATURE --pair_huber_delta $PAIR_HUBER_DELTA \
+        --ranking_temperature $RANKING_TEMPERATURE \
         --scale_targets $SCALE_TARGETS --calibration_mode $CALIBRATION_MODE
     if [[ -n "${RANKING_TARGET_SCALE:-}" ]]; then
         echo --ranking_target_scale "$RANKING_TARGET_SCALE"

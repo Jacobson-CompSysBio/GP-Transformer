@@ -31,7 +31,6 @@ if [[ "${CONTROLLED_LEARNING:-False}" == "True" ]]; then
         --control_objectives "${control_objectives[@]}" \
         --control_seeds "${control_seeds[@]}" \
         --ranking_temperature "${RANKING_TEMPERATURE:-1.0}" \
-        --pair_huber_delta "${PAIR_HUBER_DELTA:-1.0}" \
         --control_output_dir "${CONTROL_OUTPUT_DIR:-data/results/controlled_learning_$SLURM_JOB_ID}"
     exit $?
 fi

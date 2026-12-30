@@ -82,20 +82,16 @@ Composite losses are specified via `LOSS` (e.g., `"envpcc"`, `"mse+envpcc"`) wit
 | `spearman` | 1 − global differentiable Spearman correlation |
 | `envmse` | Macro-averaged per-environment MSE |
 | `envpairsoft` | Pairwise cross-entropy with sigmoid targets from observed yield gaps |
-| `envlistnet` | Listwise cross-entropy between target and prediction softmax distributions |
-| `envpairhuber` | Huber loss on within-environment pairwise yield differences |
-| `envpairhard` | Pairwise logistic ranking with hard order labels and probability 0.5 for ties |
 | `ktau` | Differentiable Kendall-tau ranking loss |
 | `xi` | Reserved placeholder; `build_loss("xi")` raises until `XiLoss.forward()` is implemented |
 
-The four comparison losses average comparisons within each environment and then
-weight environments equally. They compare the supplied rows; aggregate physical
+`envpairsoft` averages comparisons within each environment and then
+weights environments equally. It compares the supplied rows; aggregate physical
 replicates before use if pair-level weighting is required. Environments with
 fewer than two rows are omitted; an all-singleton batch returns differentiable
-zero. `--ranking_temperature` (default 1) controls the probabilistic losses;
-`--pair_huber_delta` (default 1) controls Huber. Normal training fits one population
+zero. `--ranking_temperature` (default 1) sets the temperature. Normal training fits one population
 SD on its actual training targets and divides predictions and targets by it
-inside the comparison loss. Temperature/delta use those globally scaled units;
+inside the loss. The temperature uses those globally scaled units;
 the model outputs and calibration targets retain their existing units. An
 explicit positive `--ranking_target_scale` overrides that training-only fit.
 The controlled suite already standardizes its targets and defaults to scale 1.
@@ -138,7 +134,6 @@ Key flags:
 | `--proxy_validation_mode` | `none`, `same_tester_novel_cross` | Optional proxy diagnostic logged beside canonical LEO metrics; not used for checkpoint selection |
 | `--use_parent_embeddings` | bool | Add parent ID tokens with `UNK=0` for unseen parents |
 | `--use_dual_channel` | bool | Use additive and dominance marker channels |
-| `--snp_tokenizer` | `shared`, `feature_affine`, `shared_feature_affine` | FullTransformer genotype embedding; `shared_feature_affine` retains the shared genotype-state lookup and adds a zero-initialized dosage weight and bias per locus |
 
 Recommended launch path:
 
@@ -235,7 +230,7 @@ python scripts/train.py --controlled_learning True --control_device cpu \
   --control_output_dir data/results/controlled_learning_cpu
 # Compare all isolated objectives on the fixed synthetic controls:
 CONTROLLED_LEARNING=True \
-CONTROL_OBJECTIVES="mse envpcc envpairsoft envlistnet envpairhuber envpairhard" \
+CONTROL_OBJECTIVES="mse envpcc envpairsoft" \
   sbatch -J objective-controls debug.slurm
 ```
 
@@ -250,8 +245,8 @@ never overwritten. Command completion means the measurements finished;
 `outcomes.csv` separately records failed learning criteria. These controls
 test a small model with isolated losses, not the full production-scale,
 regularized training recipe, CSV preprocessing pipeline or field transfer.
-`CONTROL_OBJECTIVES`, `CONTROL_SEEDS`, `CONTROL_STEPS`, `RANKING_TEMPERATURE`
-and `PAIR_HUBER_DELTA` configure the controlled SLURM path; their defaults retain
+`CONTROL_OBJECTIVES`, `CONTROL_SEEDS`, `CONTROL_STEPS` and `RANKING_TEMPERATURE`
+configure the controlled SLURM path; their defaults retain
 the original MSE/env-PCC comparison. Direct CLI equivalents include
 `--control_objectives` and `--control_seeds`. The suite records objective values,
 per-environment scores, and fixed-grid genetic-effect curves/crossover locations
@@ -259,12 +254,11 @@ for the planted interaction. All comparisons use the same training-only global
 target normalization. MSE skill is reported only for the MSE baseline; the other
 objectives use ranking/interaction criteria and omit yield-scale error claims.
 
-The 2024 launcher accepts `LOSS`, `RANKING_TEMPERATURE` and `PAIR_HUBER_DELTA`
-overrides while retaining environment-stratified sampling for all comparison
-objectives. For example:
+The 2024 launcher accepts `LOSS` and `RANKING_TEMPERATURE` overrides while
+retaining environment-stratified sampling for `envpairsoft`. For example:
 
 ```bash
-CELLS="1 2 3" LOSS=envlistnet ANALYZE_2024=True sbatch selection_free.slurm
+CELLS="1 2 3" LOSS=envpairsoft ANALYZE_2024=True sbatch selection_free.slurm
 ```
 
 `ANALYZE_2024=True` runs the existing checkpoint averager after all cells succeed.

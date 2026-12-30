@@ -7,7 +7,7 @@ import torch.nn.functional as F
 import pandas as pd
 import numpy as np
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Dict, Optional
 
 from torch.utils.data import Dataset, DataLoader
 from sklearn.preprocessing import StandardScaler
@@ -240,18 +240,6 @@ def compute_proxy_same_tester_holdout(
     return holdout_parent1s, diagnostics
 
 
-def hybrid_bag_exclusions(history: pd.DataFrame, group: int, groups: int) -> list[str]:
-    """Choose one disjoint group of hybrids, balanced by first year and tester."""
-    if groups < 2 or not 1 <= group <= groups:
-        raise ValueError("Hybrid bag requires at least two groups and a one-based group index")
-    hybrids = history.groupby("Hybrid").agg(first_year=("Year", "min"), tester=("parent2", "first"))
-    if len(hybrids) < groups:
-        raise ValueError("Fewer training hybrids than groups")
-    # Shuffle ties once. Continue the cycle across strata so small strata do not favor group 1.
-    ordered = hybrids.sample(frac=1, random_state=0).sort_values(["first_year", "tester"], kind="stable")
-    return sorted(ordered.index[group - 1::groups].tolist())
-
-
 def replace_training_targets(meta: pd.DataFrame, total: pd.Series, path: str) -> tuple[pd.Series, np.ndarray]:
     """Replace yields with a file's per-(Env, Hybrid) Yield_Mg_ha; rows without a pair keep theirs."""
     targets = pd.read_csv(path, usecols=["Env", "Hybrid", "Yield_Mg_ha"], dtype={"Env": str, "Hybrid": str})
@@ -298,8 +286,6 @@ class GxE_Dataset(Dataset):
                  parent_vocab: Optional[Dict[str, int]] = None,
                  decomposition_path: Optional[str] = None,
                  decomposition_payload: Optional[Dict[str, object]] = None,
-                 aux_traits_path: Optional[str] = None,
-                 hybrid_bag: Optional[tuple[int, int]] = None,
                  training_targets_path: Optional[str] = None,
                  distill_targets_path: Optional[str] = None,
                  ):
@@ -341,9 +327,6 @@ class GxE_Dataset(Dataset):
             parent_vocab (Optional[Dict[str, int]]): train-fitted parent vocabulary, with 0 reserved for UNK
             decomposition_path (Optional[str]): JSON from fit_decomposition.py for SINN-style targets
             decomposition_payload (Optional[Dict[str, object]]): pre-loaded decomposition dict
-            aux_traits_path (Optional[str]): aux_traits.csv.gz from build_aux_traits.py, the
-                within-environment z-scores of the secondary traits used as auxiliary targets
-            hybrid_bag: one-based group to omit and total group count for full-data LEO runs
             training_targets_path (Optional[str]): CSV of Env, Hybrid, Yield_Mg_ha whose values
                 replace the training split's targets for those pairs (for example MegaSEM fitted
                 values); y_data keeps the observed yields for monitors and diagnostics
@@ -429,11 +412,6 @@ class GxE_Dataset(Dataset):
         x_raw['__physical_row_index'] = np.arange(len(x_raw), dtype=np.int64)
 
         ### SPLIT MASK (ROLLING SETUP DEFAULTS) ###
-        self.excluded_hybrids = []
-        self.unbagged_env_counts = None
-        if hybrid_bag is not None and (self.val_scheme != "leo" or split not in ("train", "val")
-                                       or (split == "train" and not self.leo_train_on_val_envs)):
-            raise ValueError("Hybrid bags require a full-data LEO training split or its monitor")
         # LEO validation: hold out entire environments (not years)
         if self.val_scheme == "leo" and split in ("train", "val"):
             # Compute or use provided LEO val environments
@@ -446,11 +424,6 @@ class GxE_Dataset(Dataset):
             
             # Filter to years before test (2014-2023)
             pre_test_mask = x_raw['Year'] < 2024
-            if hybrid_bag is not None:
-                history = x_raw.loc[pre_test_mask, ["Hybrid", "Year", "parent2", "Env"]]
-                self.unbagged_env_counts = history.Env.value_counts().tolist()
-                self.excluded_hybrids = hybrid_bag_exclusions(history, *hybrid_bag)
-                pre_test_mask &= ~x_raw.Hybrid.isin(self.excluded_hybrids)
             env_in_val = x_raw['Env'].isin(leo_val_envs)
             
             if split == "train":
@@ -789,36 +762,6 @@ class GxE_Dataset(Dataset):
             self.decomp_ge = ge_hat.reset_index(drop=True)
             self.has_decomposition = True
 
-        ### OPTIONAL SECONDARY-TRAIT AUXILIARY TARGETS ###
-        self.aux_traits_path = aux_traits_path
-        self.aux_trait_names: List[str] = []
-        self.has_aux_traits = False
-        if aux_traits_path is not None and split not in ("sub", "test"):
-            aux = pd.read_csv(aux_traits_path)
-            self.aux_trait_names = [c for c in aux.columns if c not in ("Env", "Hybrid")]
-            if not self.aux_trait_names:
-                raise ValueError(f"{aux_traits_path} has no trait columns beside Env/Hybrid")
-
-            keys = pd.DataFrame({
-                "Env": self.meta["Env"].astype(str).values,
-                "Hybrid": self.meta["Hybrid"].astype(str).values,
-            })
-            aux["Env"] = aux["Env"].astype(str)
-            aux["Hybrid"] = aux["Hybrid"].astype(str)
-            merged = keys.merge(aux, on=["Env", "Hybrid"], how="left")
-
-            values = merged[self.aux_trait_names].astype(float)
-            mask = values.notna()
-            # A trait a row never measured contributes no gradient, so its filled value is unused.
-            self.aux_values = values.fillna(0.0).reset_index(drop=True)
-            self.aux_mask = mask.astype(float).reset_index(drop=True)
-            self.has_aux_traits = True
-            covered = float(mask.any(axis=1).mean())
-            per_trait = ", ".join(
-                f"{name.replace('_z', '')} {mask[name].mean():.2f}" for name in self.aux_trait_names
-            )
-            print(f"[AuxTraits] {len(self.aux_trait_names)} traits on {covered:.3f} of {split} rows ({per_trait})")
-
         # block size for tokenizers, etc.
         self.block_size = self.g_data.shape[1]
         self.n_env_fts = len(self.e_cols)
@@ -876,9 +819,6 @@ class GxE_Dataset(Dataset):
             y_dict = {"y": y_total, "env_id": env_id, "hybrid_id": hybrid_id}
             if self.split == "outer_val":
                 y_dict["row_index"] = torch.tensor(int(self.meta["row_index"].iloc[index]), dtype=torch.long)
-            if self.has_aux_traits:
-                y_dict["aux"] = torch.tensor(self.aux_values.iloc[index].values, dtype=torch.float32)
-                y_dict["aux_mask"] = torch.tensor(self.aux_mask.iloc[index].values, dtype=torch.float32)
             if self.has_distill_targets:
                 y_dict["y_distill"] = torch.tensor([self.distill_series.iloc[index]], dtype=torch.float32)
                 y_dict["distill_mask"] = torch.tensor([bool(self.distill_mask[index])], dtype=torch.bool)
@@ -901,9 +841,6 @@ class GxE_Dataset(Dataset):
             'env_id': env_id,
             'hybrid_id': hybrid_id,
         }
-        if self.has_aux_traits:
-            targets["aux"] = torch.tensor(self.aux_values.iloc[index].values, dtype=torch.float32)
-            targets["aux_mask"] = torch.tensor(self.aux_mask.iloc[index].values, dtype=torch.float32)
         if self.has_distill_targets:
             targets["y_distill"] = torch.tensor([self.distill_series.iloc[index]], dtype=torch.float32)
             targets["distill_mask"] = torch.tensor([bool(self.distill_mask[index])], dtype=torch.bool)

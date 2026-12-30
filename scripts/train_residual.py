@@ -125,9 +125,6 @@ def main():
     leo_val = _get_arg_or_env("leo_val", "LEO_VAL", False, str2bool)
     leo_val_fraction = _get_arg_or_env("leo_val_fraction", "LEO_VAL_FRACTION", 0.15, float)
     g_input_type = str(_get_arg_or_env("g_input_type", "G_INPUT_TYPE", "tokens", str)).lower()
-    snp_tokenizer = str(_get_arg_or_env("snp_tokenizer", "SNP_TOKENIZER", "shared", str)).lower()
-    if snp_tokenizer != "shared" and not args.full_transformer:
-        raise ValueError("SNP_TOKENIZER is only supported for FullTransformer")
     env_categorical_mode = normalize_env_categorical_mode(
         _get_arg_or_env("env_categorical_mode", "ENV_CATEGORICAL_MODE", "drop", str)
     )
@@ -232,7 +229,6 @@ def main():
     # set up config
     config = Config(block_size=train_ds.block_size,
                     g_input_type=g_input_type,
-                    snp_tokenizer=snp_tokenizer,
                     n_head=args.heads,
                     n_g_layer=args.g_layers,
                     n_ld_layer=args.ld_layers,
@@ -483,7 +479,6 @@ def main():
                              "moe_shared_expert_hidden_dim": moe_shared_expert_hidden_dim,
                              "moe_loss_weight": moe_loss_weight,
                              "g_input_type": g_input_type,
-                             "snp_tokenizer": snp_tokenizer,
                              "env_categorical_mode": env_categorical_mode,
                              "env_cat_embeddings": (env_categorical_mode == "onehot"),
                              "full_tf_mlp_type": full_tf_mlp_type,
@@ -875,7 +870,6 @@ def main():
                         "moe_shared_expert_hidden_dim": moe_shared_expert_hidden_dim,
                         "moe_loss_weight": moe_loss_weight,
                         "g_input_type": g_input_type,
-                        "snp_tokenizer": snp_tokenizer,
                         "env_categorical_mode": env_categorical_mode,
                         "env_cat_embeddings": (env_categorical_mode == "onehot"),
                         "full_tf_mlp_type": full_tf_mlp_type,

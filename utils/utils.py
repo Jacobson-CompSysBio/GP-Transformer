@@ -54,7 +54,7 @@ def parse_args():
     p.add_argument("--control_seeds", type=int, nargs="+", default=[1, 2, 3])
     p.add_argument("--control_device", choices=["cpu", "cuda"], default="cpu")
     p.add_argument("--control_objectives", nargs="+",
-                   choices=["mse", "envpcc", "envpairsoft", "envlistnet", "envpairhuber", "envpairhard"],
+                   choices=["mse", "envpcc", "envpairsoft"],
                    default=["mse", "envpcc"])
     p.add_argument("--g_enc", type=str2bool, default=True)
     p.add_argument("--e_enc", type=str2bool, default=True)
@@ -73,9 +73,6 @@ def parse_args():
     p.add_argument("--residual", type=str2bool, default=False)
     p.add_argument("--g_input_type", type=str, default="tokens", choices=["tokens", "grm"],
                    help="Genotype input representation: tokenized markers ('tokens') or GRM-standardized features ('grm').")
-    p.add_argument("--snp_tokenizer", choices=["shared", "feature_affine", "shared_feature_affine"], default=None,
-                   help="FullTransformer SNP embedding; shared_feature_affine adds a zero-initialized locus correction. "
-                        "Defaults to SNP_TOKENIZER or the legacy shared embedding.")
     p.add_argument("--env_categorical_mode", type=str, default="drop", choices=["drop", "onehot"],
                    help="Env categorical handling: 'drop' (legacy baseline) or 'onehot' (added feature path).")
     p.add_argument("--env_cat_embeddings", type=str2bool, default=None,
@@ -114,8 +111,6 @@ def parse_args():
                    help="comma separated list of weights for each loss, e.g. '1.0,0.5'")
     p.add_argument("--ranking_temperature", type=float, default=1.0,
                    help="Positive temperature in globally scaled target units for comparison losses.")
-    p.add_argument("--pair_huber_delta", type=float, default=1.0,
-                   help="Positive Huber delta in globally scaled target units for envpairhuber.")
     p.add_argument("--ranking_target_scale", type=float, default=None,
                    help="Comparison-loss scale; default fits one SD on training targets. Controls already use z-scores.")
     p.add_argument("--contrastive_mode", type=str, default="none",
@@ -244,8 +239,6 @@ def make_run_name(args) -> str:
     cal = "affcal+" if getattr(args, "calibration_mode", "none") == "env_affine" else ""
     parent = "parent+" if getattr(args, "use_parent_embeddings", False) else ""
     dual = "adddom+" if getattr(args, "use_dual_channel", False) else ""
-    snp = {"feature_affine": "snpaff+", "shared_feature_affine": "snpres+"}.get(
-        _get_arg_env("snp_tokenizer", "SNP_TOKENIZER", "shared", str), "")
     # Contrastive mode can come from args or environment.
     # Keep this robust to legacy boolean-style values.
     contrastive_mode_raw = _get_arg_env("contrastive_mode", "CONTRASTIVE_MODE", "none", str)
@@ -275,12 +268,7 @@ def make_run_name(args) -> str:
         env_cat_mode = "drop"
     envcat = "env1h+" if env_cat_mode == "onehot" else ""
     # full-data runs train on the LEO environments too; never share a name with held-out runs
-    bags = _get_arg_env("hybrid_bags", "HYBRID_BAGS", 0, int)
-    if bags:
-        envcat += f"bag{bags}+"
-    elif _get_arg_env("full_data", "FULL_DATA", False, str2bool):
-        envcat += "fulldata+"
-    envcat += "auxtrait+" if _get_arg_env("aux_traits_path", "AUX_TRAITS_PATH", None, str) else ""
+    envcat += "fulldata+" if _get_arg_env("full_data", "FULL_DATA", False, str2bool) else ""
     envcat += "fittedtarget+" if _get_arg_env("training_targets_path", "TRAINING_TARGETS_PATH", None, str) else ""
     envcat += "distill+" if _get_arg_env("distill_targets_path", "DISTILL_TARGETS_PATH", None, str) else ""
 
@@ -289,7 +277,7 @@ def make_run_name(args) -> str:
     else:
         gxe = ""
 
-    model_type = (full + g + e + ld + gxe + wg + res + strat + valtag + cal + parent + dual + snp + contr + ginput + envcat).rstrip("+")
+    model_type = (full + g + e + ld + gxe + wg + res + strat + valtag + cal + parent + dual + contr + ginput + envcat).rstrip("+")
 
     # optional contrastive hyperparameter tag
     contr_tag = ""
@@ -476,7 +464,6 @@ class EnvStratifiedSampler(Sampler[List[int]]):
         world_size: Optional[int] = None,
         drop_last: bool = False,
         min_samples_per_env: int = 32,
-        reference_env_counts: Optional[List[int]] = None,
     ):
         self.batch_size = batch_size
         self.shuffle = shuffle
@@ -525,15 +512,6 @@ class EnvStratifiedSampler(Sampler[List[int]]):
         
         # For DDP: each rank gets a subset
         self.n_batches = (self.n_batches_total + self.world_size - 1) // self.world_size
-        self.match_reference = reference_env_counts is not None
-        if self.match_reference:
-            if not self.total_chunks or drop_last:
-                raise ValueError("Matching a batch budget requires retained chunks and drop_last=False")
-            reference_chunks = sum(n // min_samples_per_env for n in reference_env_counts)
-            if reference_chunks < self.total_chunks:
-                raise ValueError("Reference budget is smaller than the retained dataset")
-            chunks_per_step = self.chunks_per_batch * self.world_size
-            self.n_batches = (reference_chunks + chunks_per_step - 1) // chunks_per_step
         
         # Build initial batches
         self._current_batches = None
@@ -579,13 +557,11 @@ class EnvStratifiedSampler(Sampler[List[int]]):
         # Without this, ranks with fewer batches finish early and deadlock on gradient sync
         n_total = len(all_batches)
         batches_per_rank = (n_total + self.world_size - 1) // self.world_size  # ceil division
-        if self.match_reference:
-            batches_per_rank = self.n_batches
         n_padded = batches_per_rank * self.world_size
         
         # Pad by repeating batches from the beginning
         if n_padded > n_total:
-            all_batches = [all_batches[i % n_total] for i in range(n_padded)]
+            all_batches = all_batches + all_batches[:n_padded - n_total]
         
         # Distribute to this rank - now guaranteed equal count
         self._current_batches = all_batches[self.rank::self.world_size]

@@ -80,7 +80,7 @@ def _interaction_effects(model, rows, x, mean, scale, objective, seed):
 
 def run_controlled_learning(output_dir, *, steps=400, seeds=(1, 2, 3), device="cpu",
                             objectives=("mse", "envpcc"), ranking_temperature=1.0,
-                            pair_huber_delta=1.0, ranking_target_scale=1.0):
+                            ranking_target_scale=1.0):
     """Fixed-budget capacity/ranking tests, not a reproduction of the full field recipe."""
     import torch
     from models.config import Config
@@ -92,8 +92,7 @@ def run_controlled_learning(output_dir, *, steps=400, seeds=(1, 2, 3), device="c
     if not objectives or len(set(objectives)) != len(objectives) or not set(objectives) <= {
             "mse", "envpcc", *ENV_RANKING_OBJECTIVES}:
         raise ValueError("control objectives must be distinct supported isolated losses")
-    loss_options = dict(ranking_temperature=ranking_temperature, pair_huber_delta=pair_huber_delta,
-                        ranking_target_scale=ranking_target_scale)
+    loss_options = dict(ranking_temperature=ranking_temperature, ranking_target_scale=ranking_target_scale)
     loss_functions = {objective: build_loss(objective, **loss_options) for objective in objectives}
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -102,7 +101,7 @@ def run_controlled_learning(output_dir, *, steps=400, seeds=(1, 2, 3), device="c
     rows, genotype, environment, targets = controlled_data()
     train = rows.role.to_numpy() == "train"
     cfg = Config(block_size=8, n_env_fts=1, n_embd=32, n_head=4, n_gxe_layer=1,
-                 dropout=0, calibration_mode="none", snp_tokenizer="shared_feature_affine")
+                 dropout=0, calibration_mode="none")
     model_kwargs = dict(mlp_type="moe", moe_num_experts=8, moe_top_k=2,
                         moe_expert_hidden_dim=32, moe_shared_expert=True, moe_shared_expert_hidden_dim=32)
     protocol = {
@@ -111,9 +110,7 @@ def run_controlled_learning(output_dir, *, steps=400, seeds=(1, 2, 3), device="c
         "loss_options": loss_options,
         "comparison_policy": {"environment_weighting": "equal mean of per-environment losses",
                               "pair_weighting": "all unordered pairs, including ties, equally within each environment",
-                              "hard_ties": "target probability 0.5",
                               "soft_targets": "sigmoid of observed target gap divided by temperature",
-                              "listnet_targets": "softmax of observed targets divided by temperature",
                               "units": "original training-only globally standardized targets; no per-environment scaling",
                               "replicates": "one row per synthetic genotype/environment pair",
                               "rank_only": "all objectives except mse; shift-invariant objectives do not fit yield means"},

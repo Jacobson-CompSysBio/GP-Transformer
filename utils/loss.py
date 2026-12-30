@@ -60,33 +60,6 @@ def moe_load_balance_loss(gate_weights: torch.Tensor, num_experts: int):
     loss = num_experts * torch.sum(f_i * P_i)
     return loss
 
-def aux_trait_loss(pred, target, mask, delta: float = 1.0):
-    """
-    Masked Huber loss on secondary traits, averaged over the observed (row, trait) entries.
-
-    The targets are already z-scored within their environment (scripts/build_aux_traits.py), so
-    regressing on them asks the shared representation for each trait's within-environment ranking,
-    the same quantity the yield objective scores. Huber keeps a few extreme plots from dominating.
-
-    Args:
-        pred: [B, T] auxiliary head output
-        target: [B, T] within-environment z-scores, 0 where unmeasured
-        mask: [B, T] 1.0 where the trait was measured for that row
-        delta: Huber transition point, in z units
-
-    Returns a zero scalar that still carries a gradient when nothing in the batch is measured.
-    """
-    pred = pred.float()
-    target = target.to(pred.device).float()
-    mask = mask.to(pred.device).float()
-
-    per_entry = F.huber_loss(pred, target, reduction="none", delta=delta)
-    observed = mask.sum()
-    if observed.item() == 0:
-        return (pred * 0.0).sum()
-    return (per_entry * mask).sum() / observed.clamp_min(1.0)
-
-
 def masked_ranking_term(loss_function, pred, target, mask, env_id):
     """The ranking loss on the rows a mask keeps, for a second target such as distillation values.
 
@@ -104,7 +77,7 @@ def masked_ranking_term(loss_function, pred, target, mask, env_id):
 
 
 ### per-env losses ###
-ENV_RANKING_OBJECTIVES = ("envpairsoft", "envlistnet", "envpairhuber", "envpairhard")
+ENV_RANKING_OBJECTIVES = ("envpairsoft",)
 
 
 def uses_environment_loss(name):
@@ -127,24 +100,21 @@ def ranking_loss_scale(name, train_targets, explicit=None):
 class EnvironmentRankingLoss(nn.Module):
     """Average comparisons within each environment, then equally over environments.
 
-    Temperature and Huber delta use target units after division by target_scale.
+    The temperature uses target units after division by target_scale.
     Targets are fixed supervision; no per-environment variance normalization
     removes gap magnitudes.
     """
 
-    def __init__(self, objective, temperature=1.0, delta=1.0, target_scale=1.0):
+    def __init__(self, objective, temperature=1.0, target_scale=1.0):
         super().__init__()
         if objective not in ENV_RANKING_OBJECTIVES:
             raise ValueError(f"Unknown environment ranking objective: {objective}")
         if not math.isfinite(temperature) or temperature <= 0:
             raise ValueError("ranking temperature must be finite and positive")
-        if not math.isfinite(delta) or delta <= 0:
-            raise ValueError("pair Huber delta must be finite and positive")
         if not math.isfinite(target_scale) or target_scale <= 0:
             raise ValueError("ranking target scale must be finite and positive")
         self.objective = objective
         self.temperature = temperature
-        self.delta = delta
         self.target_scale = target_scale
 
     def forward(self, pred, target, env_id):
@@ -157,19 +127,10 @@ class EnvironmentRankingLoss(nn.Module):
             p, t = pred[mask], target[mask]
             if p.numel() < 2:
                 continue
-            if self.objective == "envlistnet":
-                probabilities = F.softmax(t / self.temperature, dim=0)
-                losses.append(-(probabilities * F.log_softmax(p / self.temperature, dim=0)).sum())
-                continue
             i, j = torch.triu_indices(p.numel(), p.numel(), offset=1, device=pred.device)
             predicted_gap, target_gap = p[i] - p[j], t[i] - t[j]
-            if self.objective == "envpairhuber":
-                losses.append(F.huber_loss(predicted_gap, target_gap, delta=self.delta))
-            else:
-                probabilities = (torch.sigmoid(target_gap / self.temperature)
-                                 if self.objective == "envpairsoft"
-                                 else (target_gap.sign() + 1.0) / 2.0)
-                losses.append(F.binary_cross_entropy_with_logits(predicted_gap / self.temperature, probabilities))
+            probabilities = torch.sigmoid(target_gap / self.temperature)
+            losses.append(F.binary_cross_entropy_with_logits(predicted_gap / self.temperature, probabilities))
         return torch.stack(losses).mean() if losses else pred.sum() * 0.0
 
 
@@ -1036,7 +997,7 @@ class CompositeLoss(nn.Module):
 
 # loss builder
 def build_loss(name: str, weights: str = None, *, ranking_temperature: float = 1.0,
-               pair_huber_delta: float = 1.0, ranking_target_scale: float = 1.0) -> CompositeLoss:
+               ranking_target_scale: float = 1.0) -> CompositeLoss:
     """
     name: string like "mse", "pcc", "mse+pcc", "envmse+tau+xi", etc.
     weights: comma-separated weights for each loss term, in order (e.g. "1.0,0.5,0.1")
@@ -1052,8 +1013,7 @@ def build_loss(name: str, weights: str = None, *, ranking_temperature: float = 1
     
     def make_one(term: str) -> Tuple[str, _CallableLoss, float]:
         if term in ENV_RANKING_OBJECTIVES:
-            return term, _CallableLoss(EnvironmentRankingLoss(term, ranking_temperature, pair_huber_delta,
-                                                              ranking_target_scale),
+            return term, _CallableLoss(EnvironmentRankingLoss(term, ranking_temperature, ranking_target_scale),
                                        expects_env=True, name=term)
         if term == "mse":
             return term, _CallableLoss(nn.MSELoss(), expects_env=False, name=term)

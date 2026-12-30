@@ -415,7 +415,6 @@ def load_model(device: torch.device,
     moe_shared_expert_hidden_dim = config.get("moe_shared_expert_hidden_dim", getattr(args, "moe_shared_expert_hidden_dim", None))
     moe_loss_weight = config.get("moe_loss_weight", getattr(args, "moe_loss_weight", 0.01))
     g_input_type = config.get("g_input_type", getattr(args, "g_input_type", "tokens"))
-    snp_tokenizer = config.get("snp_tokenizer", "shared")
     env_categorical_mode = config.get(
         "env_categorical_mode",
         ("onehot" if bool(config.get("env_cat_embeddings", False)) else getattr(args, "env_categorical_mode", "drop")),
@@ -441,7 +440,6 @@ def load_model(device: torch.device,
 
     config = Config(block_size=blk,
                     g_input_type=g_input_type,
-                    snp_tokenizer=snp_tokenizer,
                     n_g_layer=g_layer,
                     n_ld_layer=ld_layer,
                     n_mlp_layer=mlp_layer,

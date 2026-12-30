@@ -31,7 +31,6 @@ from utils.loss import (
     macro_env_pearson,
     envwise_mse,
     envwise_ccc,
-    aux_trait_loss,
     masked_ranking_term,
 )
 from utils.utils import *
@@ -157,7 +156,6 @@ def main():
                                           seeds=args.control_seeds, device=args.control_device,
                                           objectives=args.control_objectives,
                                           ranking_temperature=args.ranking_temperature,
-                                          pair_huber_delta=args.pair_huber_delta,
                                           ranking_target_scale=(1.0 if args.ranking_target_scale is None
                                                                 else args.ranking_target_scale))
         print(outcomes.to_string(index=False))
@@ -194,12 +192,6 @@ def main():
     # With val_scheme='backtest' the inner LEO environments stay in training and the fold's
     # held-out rows stay held out.
     full_data = _get_arg_or_env("full_data", "FULL_DATA", False, str2bool)
-    env_stratified = _get_arg_or_env("env_stratified", "ENV_STRATIFIED", False, str2bool)
-    hybrid_bags = _get_arg_or_env("hybrid_bags", "HYBRID_BAGS", 0, int)
-    hybrid_bag = (args.seed, hybrid_bags) if hybrid_bags else None
-    if hybrid_bag and (not full_data or val_scheme != "leo" or not env_stratified
-                       or not uses_environment_loss(args.loss)):
-        raise ValueError("HYBRID_BAGS requires full-data LEO runs with environment-stratified batches")
     if full_data and val_scheme not in ("leo", "backtest"):
         raise ValueError(f"FULL_DATA=True needs val_scheme 'leo' or 'backtest' (got {val_scheme!r})")
     # Folds over historical rows (scripts/build_forward_folds.py): train on the fold's training
@@ -210,13 +202,6 @@ def main():
     backtest_fold_id = _get_arg_or_env("backtest_fold_id", "BACKTEST_FOLD_ID", None, str)
     if val_scheme == "backtest" and (not backtest_assignments_path or not backtest_fold_id):
         raise ValueError("VAL_SCHEME=backtest requires BACKTEST_ASSIGNMENTS_PATH and BACKTEST_FOLD_ID")
-    # Secondary traits as extra supervision for the shared representation
-    # (scripts/build_aux_traits.py). Training-side only: nothing predicts them at evaluation.
-    aux_traits_path = _get_arg_or_env("aux_traits_path", "AUX_TRAITS_PATH", None, str)
-    aux_weight = _get_arg_or_env("aux_weight", "AUX_WEIGHT", 0.3, float)
-    aux_huber_delta = _get_arg_or_env("aux_huber_delta", "AUX_HUBER_DELTA", 1.0, float)
-    if aux_traits_path and not Path(aux_traits_path).exists():
-        raise ValueError(f"AUX_TRAITS_PATH does not exist: {aux_traits_path}")
     # Fitted values that replace the training yields for the pairs a file lists (for example
     # MegaSEM fits on the training years). The monitor, diagnostics and scored splits keep
     # the observed yields.
@@ -254,9 +239,6 @@ def main():
             f"(got {proxy_validation_mode!r})"
         )
     g_input_type = str(_get_arg_or_env("g_input_type", "G_INPUT_TYPE", "tokens", str)).lower()
-    snp_tokenizer = str(_get_arg_or_env("snp_tokenizer", "SNP_TOKENIZER", "shared", str)).lower()
-    if snp_tokenizer != "shared" and not args.full_transformer:
-        raise ValueError("SNP_TOKENIZER is only supported for FullTransformer")
     env_categorical_mode = normalize_env_categorical_mode(
         _get_arg_or_env("env_categorical_mode", "ENV_CATEGORICAL_MODE", "drop", str)
     )
@@ -344,8 +326,6 @@ def main():
         proxy_disjoint_from_leo=proxy_disjoint_from_leo,
         backtest_assignments_path=backtest_assignments_path,
         backtest_fold_id=backtest_fold_id,
-        aux_traits_path=aux_traits_path,
-        hybrid_bag=hybrid_bag,
         training_targets_path=training_targets_path,
         distill_targets_path=distill_targets_path,
     )
@@ -402,7 +382,6 @@ def main():
         backtest_assignments_path=backtest_assignments_path,
         backtest_fold_id=backtest_fold_id,
         parent_vocab=parent_vocab,
-        hybrid_bag=hybrid_bag,
     )
 
     if is_main(rank) and val_scheme == "backtest":
@@ -426,6 +405,7 @@ def main():
     val_sampler = DistributedSampler(val_ds, shuffle=False)
     
     # Check if using env-stratified sampling (recommended for envpcc loss)
+    env_stratified = _get_arg_or_env("env_stratified", "ENV_STRATIFIED", False, str2bool)
     min_samples_per_env = _get_arg_or_env("min_samples_per_env", "MIN_SAMPLES_PER_ENV", 32, int)
     use_batch_sampler = False
     
@@ -441,7 +421,6 @@ def main():
             rank=rank,
             world_size=world_size,
             min_samples_per_env=min_samples_per_env,
-            reference_env_counts=train_ds.unbagged_env_counts,
         )
         use_batch_sampler = True
         
@@ -511,7 +490,6 @@ def main():
     # set up config
     config = Config(block_size=train_ds.block_size,
                     g_input_type=g_input_type,
-                    snp_tokenizer=snp_tokenizer,
                     n_head=args.heads,
                     n_g_layer=args.g_layers,
                     n_ld_layer=args.ld_layers,
@@ -523,8 +501,7 @@ def main():
                     calibration_mode=calibration_mode,
                     use_parent_embeddings=use_parent_embeddings,
                     use_dual_channel=use_dual_channel,
-                    n_parents=train_ds.n_parents,
-                    n_aux_traits=len(train_ds.aux_trait_names))
+                    n_parents=train_ds.n_parents)
     config.debug_probe = debug_probe
     g_encoder_type = _get_arg_or_env("g_encoder_type", "G_ENCODER_TYPE", "dense", str)
     moe_num_experts = _get_arg_or_env("moe_num_experts", "MOE_NUM_EXPERTS", 4, int)
@@ -575,7 +552,7 @@ def main():
         print(f"[CONFIG] n_embd={config.n_embd}, n_gxe_layer={config.n_gxe_layer}, "
               f"n_head={config.n_head}, dropout={config.dropout}, "
               f"full_transformer={args.full_transformer}, calibration_mode={calibration_mode}, "
-              f"parent_tokens={use_parent_embeddings}, dual_channel={use_dual_channel}, snp_tokenizer={snp_tokenizer}")
+              f"parent_tokens={use_parent_embeddings}, dual_channel={use_dual_channel}")
     model = DDP(model,
                 device_ids=[local_rank],
                 output_device=local_rank,
@@ -586,7 +563,6 @@ def main():
     # build loss
     loss_function = build_loss(args.loss, args.loss_weights,
                                ranking_temperature=args.ranking_temperature,
-                               pair_huber_delta=args.pair_huber_delta,
                                ranking_target_scale=ranking_target_scale)
     
     # contrastive objectives (ablation mode: none, g, e, g+e)
@@ -647,13 +623,6 @@ def main():
 
     # other options
     batches_per_epoch = len(train_loader)
-    bag_info = None
-    if hybrid_bag:
-        bag_info = {"group": args.seed, "groups": hybrid_bags, "random_state": 0,
-                    "excluded_hybrids": len(train_ds.excluded_hybrids), "retained_rows": len(train_ds),
-                    "steps_per_epoch": batches_per_epoch}
-        if is_main(rank):
-            print(f"[INFO] Hybrid bag: {json.dumps(bag_info)}")
     # Use effective training horizon (early_stop), not max_epochs, for LR schedule
     # Otherwise cosine decay never activates before early stopping kicks in
     effective_epochs = min(args.early_stop * 2, args.num_epochs)  # ~2x early_stop as budget
@@ -690,8 +659,6 @@ def main():
         if run_ckpt_dir.exists():
             shutil.rmtree(run_ckpt_dir)
         run_ckpt_dir.mkdir(parents=True, exist_ok=True)
-        if hybrid_bag:
-            write_json(run_ckpt_dir / "hybrid_bag.json", {**bag_info, "excluded": train_ds.excluded_hybrids})
         run.summary["checkpoint_dir"] = str(run_ckpt_dir.resolve())
 
         # write run id to logs
@@ -762,7 +729,6 @@ def main():
         wandb.config.update({"loss": args.loss,
                              "loss_weights": args.loss_weights,
                              "ranking_temperature": args.ranking_temperature,
-                             "pair_huber_delta": args.pair_huber_delta,
                              "ranking_target_scale": ranking_target_scale,
                              "selection_metric": "val_loss/env_avg_pearson",
                              "n_embd": args.emb_size,
@@ -794,7 +760,6 @@ def main():
                              "moe_shared_expert_hidden_dim": moe_shared_expert_hidden_dim,
                              "moe_loss_weight": moe_loss_weight,
                              "g_input_type": g_input_type,
-                             "snp_tokenizer": snp_tokenizer,
                              "env_categorical_mode": env_categorical_mode,
                              "env_cat_embeddings": (env_categorical_mode == "onehot"),
                              "full_transformer": args.full_transformer,
@@ -819,7 +784,6 @@ def main():
                              "huber_weight": huber_weight,
                              "huber_delta": huber_delta,
                              "full_data": full_data,
-                             "hybrid_bag": bag_info,
                              "training_targets": targets_info,
                              "distill_targets": distill_info,
                              "backtest_fold_id": backtest_fold_id,
@@ -952,11 +916,9 @@ def main():
                 "moe_shared_expert_hidden_dim": moe_shared_expert_hidden_dim,
                 "moe_loss_weight": moe_loss_weight,
                 "g_input_type": g_input_type,
-                "snp_tokenizer": snp_tokenizer,
                 "env_categorical_mode": env_categorical_mode,
                 "env_cat_embeddings": (env_categorical_mode == "onehot"),
                 "val_scheme": val_scheme,
-                "hybrid_bag": bag_info,
                 "training_targets": targets_info,
                 "distill_targets": distill_info,
                 "proxy_tester": proxy_tester if val_scheme == "proxy_same_tester" else None,
@@ -971,7 +933,6 @@ def main():
                 "loss": args.loss,
                 "loss_weights": args.loss_weights,
                 "ranking_temperature": args.ranking_temperature,
-                "pair_huber_delta": args.pair_huber_delta,
                 "ranking_target_scale": ranking_target_scale,
                 "scale_targets": args.scale_targets,
                 "calibration_mode": calibration_mode,
@@ -1145,18 +1106,6 @@ def main():
                     )
                     loss_total = loss_total + distill_weight * distill_term
                     loss_parts["distill"] = float(distill_term.detach())
-
-                # Secondary traits pull on the shared representation only; the yield head is
-                # untouched, so a trait can inform the encoder without entering the prediction.
-                if train_ds.has_aux_traits and aux_weight > 0.0:
-                    aux_term = aux_trait_loss(
-                        preds["aux"],
-                        yb["aux"].to(device, non_blocking=True),
-                        yb["aux_mask"].to(device, non_blocking=True),
-                        delta=aux_huber_delta,
-                    )
-                    loss_total = loss_total + aux_weight * aux_term
-                    loss_parts["aux"] = float(aux_term.detach())
 
                 # Add contrastive loss if enabled (with warmup).
                 if use_g_contrastive or use_e_contrastive:

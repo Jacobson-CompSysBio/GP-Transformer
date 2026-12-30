@@ -106,7 +106,6 @@ class CliDefaultTests(unittest.TestCase):
         self.assertTrue(args.proxy_disjoint_from_leo)
         self.assertEqual(args.envccc_weight, 0.10)
         self.assertEqual(args.huber_weight, 0.02)
-        self.assertIsNone(args.snp_tokenizer)
 
 
 @unittest.skipIf(not HAS_DATASET_RUNTIME, "torch/transformers are required for dataset tests")
@@ -188,52 +187,6 @@ class DatasetSplitTests(unittest.TestCase):
                 GxE_Dataset(split="val", scale_targets=True, distill_targets_path=str(path),
                             scaler=train.scaler, y_scalers=train.label_scalers,
                             parent_vocab=train.parent_vocab, **common)
-
-    def test_hybrid_bag_omits_whole_hybrids_before_scaling_and_from_monitor(self):
-        from utils.dataset import GxE_Dataset, hybrid_bag_exclusions
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            _write_synthetic_gxe_data(root)
-            common = dict(data_path=f"{root}/", scale_targets=False, val_scheme="leo",
-                          leo_val_envs={"LOC1_2019"}, leo_train_on_val_envs=True)
-            full = GxE_Dataset(split="train", **common)
-            groups = [set(hybrid_bag_exclusions(full.meta, g, 4)) for g in range(1, 5)]
-            self.assertEqual(set.union(*groups), set(full.meta.Hybrid))
-            for group in groups:
-                self.assertEqual(len(group), 2)
-                self.assertEqual({h.split("/")[1] for h in group}, {"PHP02", "CHK01"})
-            with self.assertRaises(ValueError):
-                hybrid_bag_exclusions(full.meta, 0, 4)
-
-            x = pd.read_csv(root / "X_train.csv")
-            omitted = full.meta.Hybrid.isin(groups[0])
-            x.loc[omitted, "env_000"] = 1000
-            x.to_csv(root / "X_train.csv", index=False)
-            train = GxE_Dataset(split="train", hybrid_bag=(1, 4), **common)
-            val = GxE_Dataset(split="val", hybrid_bag=(1, 4), scaler=train.scaler,
-                              parent_vocab=train.parent_vocab, **common)
-            self.assertEqual(train.meta.row_index.tolist(), full.meta.loc[~omitted, "row_index"].tolist())
-            self.assertEqual(set(val.meta.Hybrid), set(train.meta.Hybrid))
-            self.assertEqual(train.unbagged_env_counts, [8] * 5)
-            self.assertAlmostEqual(train.scaler.mean_[0], x.loc[~omitted, "env_000"].mean())
-
-    def test_bag_sampler_matches_full_step_count_on_every_rank(self):
-        from utils.utils import EnvStratifiedSampler
-
-        env_ids = np.repeat(np.arange(2), 8)
-        for rank in range(2):
-            args = dict(batch_size=4, min_samples_per_env=2, rank=rank, world_size=2, seed=1)
-            full = EnvStratifiedSampler(np.repeat(np.arange(2), 12), **args)
-            bag = EnvStratifiedSampler(env_ids, reference_env_counts=[12, 12], **args)
-            self.assertEqual(len(bag), len(full))
-            batches = list(bag)
-            self.assertEqual(len(batches), 3)
-            for batch in batches:
-                self.assertEqual(len(batch), 4)
-                self.assertTrue((env_ids[batch][::2] == env_ids[batch][1::2]).all())
-            bag.set_epoch(1)
-            self.assertNotEqual(list(bag), batches)
 
     def test_proxy_same_tester_validation_is_group_disjoint(self):
         from utils.dataset import GxE_Dataset
@@ -456,151 +409,6 @@ class EnvAffineCalibrationTests(unittest.TestCase):
         self.assertGreaterEqual(float((rank_diff * total_diff).item()), -1e-7)
 
 
-@unittest.skipIf(not HAS_TORCH, "torch is required for model tests")
-class SnpTokenizerTests(unittest.TestCase):
-    def _config(self, **kwargs):
-        from models.config import Config
-
-        return Config(block_size=3, n_env_fts=2, n_embd=8, n_gxe_layer=1,
-                      n_head=2, dropout=0.0, **kwargs)
-
-    def _inputs(self):
-        import torch
-
-        return {"g_data": torch.tensor([[0, 1, 2], [2, 0, 1]]),
-                "e_data": torch.ones(2, 2)}
-
-    def test_feature_affine_uses_each_locus_dosage_weight_and_bias(self):
-        import torch
-        from models.model import FullTransformer
-
-        model = FullTransformer(self._config(snp_tokenizer="feature_affine"))
-        with torch.no_grad():
-            model.g_feature_weight.copy_(torch.arange(24).reshape(3, 8))
-            model.g_feature_bias.fill_(0.25)
-        inputs = self._inputs()
-        tokens, env_start, g_start, _ = model._build_tokens(inputs)
-        expected = ((inputs["g_data"].float() - 1).unsqueeze(-1) * model.g_feature_weight
-                    + model.g_feature_bias + model.wpe.pe[:, g_start:env_start])
-        self.assertTrue(torch.allclose(tokens[:, g_start:env_start], expected))
-        self.assertIsNone(model.g_embed)
-
-    def test_shared_feature_affine_starts_identical_to_shared(self):
-        import torch
-        from models.model import FullTransformer
-
-        for mlp_type in ("dense", "moe"):
-            for calibration_mode in ("none", "env_affine"):
-                with self.subTest(mlp_type=mlp_type, calibration_mode=calibration_mode):
-                    torch.manual_seed(17)
-                    baseline = FullTransformer(self._config(calibration_mode=calibration_mode),
-                                               mlp_type=mlp_type).eval()
-                    torch.manual_seed(17)
-                    corrected = FullTransformer(self._config(snp_tokenizer="shared_feature_affine",
-                                                            calibration_mode=calibration_mode),
-                                                mlp_type=mlp_type).eval()
-                    state = corrected.state_dict()
-                    self.assertEqual(set(state) - set(baseline.state_dict()),
-                                     {"g_feature_weight", "g_feature_bias"})
-                    for name, value in baseline.state_dict().items():
-                        self.assertTrue(torch.equal(value, state[name]), name)
-                    self.assertEqual(int(torch.count_nonzero(corrected.g_feature_weight)), 0)
-                    self.assertEqual(int(torch.count_nonzero(corrected.g_feature_bias)), 0)
-                    with torch.no_grad():
-                        expected = baseline(self._inputs())
-                        actual = corrected(self._inputs())
-                    if isinstance(expected, dict):
-                        for key in expected:
-                            self.assertTrue(torch.equal(expected[key], actual[key]), key)
-                    else:
-                        self.assertTrue(torch.equal(expected, actual))
-
-    def test_shared_feature_affine_keeps_genotype_states_and_adds_locus_terms(self):
-        import torch
-        from models.model import FullTransformer
-
-        model = FullTransformer(self._config(snp_tokenizer="shared_feature_affine"))
-        with torch.no_grad():
-            model.g_embed.weight[0].zero_()
-            model.g_embed.weight[1].fill_(2)
-            model.g_embed.weight[2].fill_(-1)
-            model.g_feature_weight.copy_(torch.arange(24).reshape(3, 8) / 10)
-            model.g_feature_bias.fill_(0.25)
-        inputs = self._inputs()
-        tokens, env_start, g_start, _ = model._build_tokens(inputs)
-        expected = (model.g_embed(inputs["g_data"])
-                    + (inputs["g_data"].float() - 1).unsqueeze(-1) * model.g_feature_weight
-                    + model.g_feature_bias + model.wpe.pe[:, g_start:env_start])
-        self.assertTrue(torch.allclose(tokens[:, g_start:env_start], expected))
-
-    def test_locus_tokenizers_receive_gradients_through_the_yield_model(self):
-        import torch
-        from models.model import FullTransformer
-
-        for tokenizer in ("feature_affine", "shared_feature_affine"):
-            with self.subTest(tokenizer=tokenizer):
-                torch.manual_seed(0)
-                model = FullTransformer(self._config(snp_tokenizer=tokenizer))
-                loss = model(self._inputs()).square().sum()
-                loss.backward()
-                parameters = [model.g_feature_weight, model.g_feature_bias]
-                if model.g_embed is not None:
-                    parameters.append(model.g_embed.weight)
-                for parameter in parameters:
-                    self.assertTrue(torch.isfinite(parameter.grad).all())
-                    self.assertGreater(float(parameter.grad.abs().sum().detach()), 0)
-
-    def test_locus_tokenizers_reject_incompatible_inputs(self):
-        from models.model import FullTransformer
-
-        for tokenizer in ("feature_affine", "shared_feature_affine"):
-            for kwargs in ({"g_input_type": "grm"}, {"use_dual_channel": True}):
-                with self.subTest(tokenizer=tokenizer, **kwargs), self.assertRaises(ValueError):
-                    FullTransformer(self._config(snp_tokenizer=tokenizer, **kwargs))
-            model = FullTransformer(self._config(snp_tokenizer=tokenizer))
-            inputs = self._inputs()
-            inputs["g_data"] = inputs["g_data"][:, :2]
-            with self.subTest(tokenizer=tokenizer), self.assertRaisesRegex(ValueError, "Expected 3 SNPs"):
-                model(inputs)
-
-    def test_cli_selects_and_names_the_locus_correction(self):
-        from utils.utils import make_run_name, parse_args
-
-        with patch.object(sys, "argv", ["train", "--full_transformer", "True",
-                                       "--snp_tokenizer", "shared_feature_affine"]):
-            args = parse_args()
-        self.assertEqual(args.snp_tokenizer, "shared_feature_affine")
-        self.assertIn("snpres", make_run_name(args).split("_")[0].split("+"))
-
-    def test_eval_restores_tokenizer_from_checkpoint_and_defaults_old_checkpoints_to_shared(self):
-        import torch
-        from models.model import FullTransformer
-        from scripts.eval import load_model
-        from utils.utils import parse_args
-
-        with patch.object(sys, "argv", ["eval", "--snp_tokenizer", "feature_affine"]):
-            args = parse_args()
-        for tokenizer in ("shared", "feature_affine", "shared_feature_affine"):
-            with self.subTest(tokenizer=tokenizer), tempfile.TemporaryDirectory() as tmp:
-                model = FullTransformer(self._config(snp_tokenizer=tokenizer)).eval()
-                if tokenizer == "shared_feature_affine":
-                    with torch.no_grad():
-                        model.g_feature_weight.fill_(0.2)
-                        model.g_feature_bias.normal_(std=0.05)
-                config = {"block_size": 3, "n_env_fts": 2, "n_embd": 8, "n_head": 2,
-                          "gxe_layers": 1, "full_transformer": True, "full_tf_mlp_type": "dense"}
-                if tokenizer != "shared":
-                    config["snp_tokenizer"] = tokenizer
-                else:
-                    self.assertFalse(any("g_feature" in key for key in model.state_dict()))
-                torch.save({"model": model.state_dict(), "config": config}, Path(tmp) / "latest.pt")
-                args.checkpoint_dir = tmp
-                loaded, *_ = load_model(torch.device("cpu"), args)
-                self.assertEqual(loaded.snp_tokenizer, tokenizer)
-                with torch.no_grad():
-                    self.assertTrue(torch.allclose(model(self._inputs()), loaded(self._inputs())))
-
-
 @unittest.skipIf(not HAS_LOSS_RUNTIME, "torch/torchsort are required to import eval")
 class WandbCheckpointScoreTests(unittest.TestCase):
     def test_publisher_uses_historical_fields_and_summarizes_the_last_checkpoint(self):
@@ -670,7 +478,7 @@ class LossBehaviorTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ranking_loss_scale("envpairsoft", training, explicit=value)
         with self.assertRaises(ValueError):
-            ranking_loss_scale("envpairhuber", [1., 1.])
+            ranking_loss_scale("envpairsoft", [1., 1.])
 
     def test_comparison_losses_match_global_rescaling_without_changing_output_units(self):
         import torch
@@ -690,12 +498,12 @@ class LossBehaviorTests(unittest.TestCase):
 
     def test_gap_objectives_identify_scale_and_ignore_environment_means(self):
         import torch
-        from utils.loss import build_loss
+        from utils.loss import build_loss, ENV_RANKING_OBJECTIVES
 
         env = torch.tensor([0, 0, 0, 3, 3, 3])
         target = torch.tensor([-1., 0., 1., -2., 0., 2.], requires_grad=True)
         shift = torch.tensor([4., 4., 4., -3., -3., -3.])
-        for name in ("envpairsoft", "envlistnet", "envpairhuber"):
+        for name in ENV_RANKING_OBJECTIVES:
             with self.subTest(objective=name):
                 fn = build_loss(name)
                 pred = (target.detach() + shift).requires_grad_()
@@ -738,15 +546,17 @@ class LossBehaviorTests(unittest.TestCase):
                 shifted, _ = fn((pred + p_shift)[order], (target + t_shift)[order], env[order])
                 self.assertAlmostEqual(original.item(), shifted.item(), places=6)
 
-    def test_hard_pairwise_prefers_correct_order_and_ties_pull_scores_together(self):
+    def test_ranking_losses_prefer_correct_order_and_ties_pull_scores_together(self):
         import torch
         from utils.loss import build_loss, ENV_RANKING_OBJECTIVES
 
-        fn = build_loss("envpairhard")
         target = torch.tensor([-1., 0., 1.])
-        forward, _ = fn(target, target, torch.zeros(3, dtype=torch.long))
-        reverse, _ = fn(-target, target, torch.zeros(3, dtype=torch.long))
-        self.assertLess(forward.item(), reverse.item())
+        for name in ENV_RANKING_OBJECTIVES:
+            with self.subTest(objective=name):
+                fn = build_loss(name)
+                forward, _ = fn(target, target, torch.zeros(3, dtype=torch.long))
+                reverse, _ = fn(-target, target, torch.zeros(3, dtype=torch.long))
+                self.assertLess(forward.item(), reverse.item())
         for name in ENV_RANKING_OBJECTIVES:
             with self.subTest(objective=name):
                 pred = torch.tensor([-1., 1.], requires_grad=True)
@@ -779,26 +589,13 @@ class LossBehaviorTests(unittest.TestCase):
                 self.assertTrue(torch.isfinite(loss))
                 self.assertTrue(torch.isfinite(pred.grad).all())
 
-    def test_pair_huber_matches_centered_squared_error_in_quadratic_region(self):
-        import torch
-        from utils.loss import build_loss
-
-        target = torch.tensor([-1., 0., .5, 1.])
-        pred = target + torch.tensor([.1, .2, -.1, 0.]) + 3.
-        loss, _ = build_loss("envpairhuber")(pred, target, torch.zeros(4, dtype=torch.long))
-        residual = pred - target
-        expected = 4 / 3 * ((residual - residual.mean()) ** 2).mean()
-        self.assertAlmostEqual(loss.item(), expected.item(), places=6)
-
-    def test_ranking_losses_reject_invalid_temperature_and_huber_delta(self):
+    def test_ranking_losses_reject_invalid_temperature(self):
         from utils.loss import build_loss
 
         for value in (0., -1., float("inf"), float("nan")):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
                     build_loss("envpairsoft", ranking_temperature=value)
-                with self.assertRaises(ValueError):
-                    build_loss("envpairhuber", pair_huber_delta=value)
 
     def test_xi_loss_fails_fast_until_implemented(self):
         from utils.loss import build_loss
@@ -821,30 +618,6 @@ class LossBehaviorTests(unittest.TestCase):
         total_pcc = macro_env_pearson(total_pred, target, env_id, min_samples=2)
         self.assertTrue(torch.all(scale > 0))
         self.assertAlmostEqual(float(rank_pcc), float(total_pcc), places=6)
-
-    def test_aux_trait_loss_ignores_unmeasured_traits(self):
-        import torch
-        from utils.loss import aux_trait_loss
-
-        pred = torch.zeros(2, 3)
-        target = torch.tensor([[1.0, 0.0, 9.0], [1.0, 0.0, -9.0]])
-        # The third trait is unmeasured, so its filled target must not reach the loss.
-        mask = torch.tensor([[1.0, 1.0, 0.0], [1.0, 1.0, 0.0]])
-
-        masked = aux_trait_loss(pred, target, mask)
-        measured_only = aux_trait_loss(pred[:, :2], target[:, :2], mask[:, :2])
-        self.assertAlmostEqual(float(masked), float(measured_only), places=6)
-
-    def test_aux_trait_loss_is_differentiable_when_nothing_is_measured(self):
-        import torch
-        from utils.loss import aux_trait_loss
-
-        pred = torch.zeros(2, 3, requires_grad=True)
-        loss = aux_trait_loss(pred, torch.ones(2, 3), torch.zeros(2, 3))
-        loss.backward()
-
-        self.assertEqual(float(loss), 0.0)
-        self.assertTrue(torch.isfinite(pred.grad).all())
 
     def test_masked_ranking_term_scores_only_rows_with_the_second_target(self):
         import torch

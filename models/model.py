@@ -61,7 +61,6 @@ class FullTransformer(nn.Module):
         self.moe_loss_weight = moe_loss_weight
         self.moe_aux_loss = None
         self.g_input_type = str(getattr(config, "g_input_type", "tokens")).lower()
-        self.snp_tokenizer = str(getattr(config, "snp_tokenizer", "shared")).lower()
         self.calibration_mode = str(getattr(config, "calibration_mode", "none")).lower()
         self.debug_probe = bool(getattr(config, "debug_probe", False))
         self.use_parent_embeddings = bool(getattr(config, "use_parent_embeddings", False))
@@ -69,27 +68,13 @@ class FullTransformer(nn.Module):
         self.n_parent_tokens = 2 if self.use_parent_embeddings and int(getattr(config, "n_parents", 1)) > 1 else 0
         if self.g_input_type not in {"tokens", "grm"}:
             raise ValueError(f"config.g_input_type must be 'tokens' or 'grm' (got {self.g_input_type})")
-        if self.snp_tokenizer not in {"shared", "feature_affine", "shared_feature_affine"}:
-            raise ValueError(f"Unsupported SNP tokenizer: {self.snp_tokenizer}")
-        if self.snp_tokenizer != "shared" and (self.g_input_type != "tokens" or self.use_dual_channel):
-            raise ValueError(f"{self.snp_tokenizer} SNP tokenization requires token dosages and use_dual_channel=False")
         if self.calibration_mode not in {"none", "env_affine"}:
             raise ValueError(f"config.calibration_mode must be 'none' or 'env_affine' (got {self.calibration_mode})")
 
         # tokenizers
         self.cls_token = nn.Parameter(torch.zeros(1, 1, config.n_embd))
         self.cls_pos = nn.Parameter(torch.zeros(1, 1, config.n_embd))
-        self.g_feature_weight = None
-        self.g_feature_bias = None
-        if self.snp_tokenizer == "feature_affine":
-            self.g_embed = None
-            self.g_scalar_proj = None
-            self.g_additive_proj = None
-            self.g_dominance_proj = None
-            self.g_feature_weight = nn.Parameter(torch.empty(config.block_size, config.n_embd))
-            self.g_feature_bias = nn.Parameter(torch.zeros(config.block_size, config.n_embd))
-            nn.init.normal_(self.g_feature_weight, std=0.02)
-        elif self.use_dual_channel:
+        if self.use_dual_channel:
             self.g_embed = None
             self.g_scalar_proj = None
             self.g_additive_proj = nn.Linear(1, config.n_embd)
@@ -105,9 +90,6 @@ class FullTransformer(nn.Module):
             self.g_scalar_proj = nn.Linear(1, config.n_embd)
             self.g_additive_proj = None
             self.g_dominance_proj = None
-        if self.snp_tokenizer == "shared_feature_affine":
-            self.g_feature_weight = nn.Parameter(torch.zeros(config.block_size, config.n_embd))
-            self.g_feature_bias = nn.Parameter(torch.zeros(config.block_size, config.n_embd))
         if self.n_parent_tokens:
             self.parent_embed = nn.Embedding(int(getattr(config, "n_parents", 1)), config.n_embd)
         else:
@@ -166,13 +148,6 @@ class FullTransformer(nn.Module):
         self.head = nn.Linear(config.n_embd, 1)
         nn.init.normal_(self.head.weight, std=0.01)
         nn.init.zeros_(self.head.bias)
-        # Secondary traits share the CLS representation; they are supervision, never an output.
-        self.n_aux_traits = int(getattr(config, "n_aux_traits", 0))
-        self.aux_head = None
-        if self.n_aux_traits > 0:
-            self.aux_head = nn.Linear(config.n_embd, self.n_aux_traits)
-            nn.init.normal_(self.aux_head.weight, std=0.01)
-            nn.init.zeros_(self.aux_head.bias)
         self.scale_head = None
         self.shift_head = None
         self.calibration_eps = 1e-4
@@ -213,14 +188,7 @@ class FullTransformer(nn.Module):
         e = x["e_data"]            # (B, Feats)
         B, Tm = g.shape
         # embeddings
-        if self.snp_tokenizer in {"feature_affine", "shared_feature_affine"}:
-            if Tm != self.config.block_size:
-                raise ValueError(f"Expected {self.config.block_size} SNPs in checkpoint order, got {Tm}")
-            # Dataset tokens encode dosage 0/1/2; centering at one needs no fitted statistics.
-            g_tok = (g.float() - 1.0).unsqueeze(-1) * self.g_feature_weight + self.g_feature_bias
-            if self.snp_tokenizer == "shared_feature_affine":
-                g_tok = self.g_embed(g.long()) + g_tok
-        elif self.use_dual_channel:
+        if self.use_dual_channel:
             _debug_note(self.debug_probe, "fulltf.build_tokens.before_g_adddom")
             g_tok = (
                 self.g_additive_proj(x["g_additive"].float().unsqueeze(-1))
@@ -303,7 +271,6 @@ class FullTransformer(nn.Module):
 
         rank_pred = self.head(tokens[:, 0])
         _debug_stage(self.debug_probe, "fulltf.rank_pred", rank_pred)
-        aux_pred = self.aux_head(tokens[:, 0]) if self.aux_head is not None else None
         if self.calibration_mode == "env_affine":
             scale_raw = self.scale_head(env_input_repr)
             _debug_stage(self.debug_probe, "fulltf.scale_raw", scale_raw)
@@ -325,11 +292,6 @@ class FullTransformer(nn.Module):
             }
         else:
             pred = rank_pred
-
-        if aux_pred is not None:
-            if not isinstance(pred, dict):
-                pred = {"total": pred, "rank": rank_pred}
-            pred["aux"] = aux_pred
 
         if return_g_embeddings and return_e_embeddings:
             return pred, g_embed, e_embed
