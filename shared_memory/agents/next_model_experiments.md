@@ -2654,3 +2654,115 @@ this entry does not register.
   `data/results/checkpoint_selection_2024/megasem_targets_v2_20261227/analysis`.
 
 The recipe, the targets file and the rule are as registered.
+
+### Outcome, 2026-12-30 [Run A KEEP for ranking study by the ensemble clause; it ranks exactly like 6227197 and its calibration is repaired. Run B KEEP for ranking study by the ensemble clause; it interpolates between its parents. Neither single model reaches PARaBra]
+
+**Runs.**
+- **Run B, 6240404**, completed 0:0 in 4h52m37s (12-27 22:57 to 12-28 03:50) at
+  5a2cba3, with no modified tracked files and the registered targets hash. All 96
+  rank-seed lines reported the second target on 141,728 of 143,050 rows.
+- **Run A, 6240405**, completed 0:0 in 4h47m52s (12-28 03:50 to 08:38) at ca21703,
+  whose `scripts/` and `utils/` equal 5a2cba3. All 96 lines replaced 141,728 rows.
+
+**Ranking, 2024 retrospective.** Rank ensembles over checkpoints 25-400 every 25. Macro
+env-PCC ± bootstrap SD (10,000 draws resampling environments and seeds, seed 0).
+
+| Rank ensemble | All | New | Known |
+|---|---:|---:|---:|
+| Matched control 6156679, seeds 1-3 | 0.40148 ± 0.01721 | 0.31506 ± 0.01911 | 0.62389 ± 0.03271 |
+| v1 targets 6227197, seeds 1-3 | 0.41775 ± 0.01854 | 0.35060 ± 0.02154 | 0.57425 ± 0.03066 |
+| Run A 6240405, seeds 1-3 | 0.41779 ± 0.01864 | 0.35024 ± 0.02156 | 0.57498 ± 0.03065 |
+| Run B 6240404, seeds 1-3 | 0.41938 ± 0.01776 | 0.34208 ± 0.02004 | 0.60368 ± 0.03119 |
+| Incumbent 6156679 + 6193075, five seeds each | 0.42098 ± 0.01896 | 0.34470 ± 0.01998 | 0.62369 ± 0.03331 |
+| 50% incumbent + 50% Run A | 0.43512 ± 0.01856 | 0.36248 ± 0.02092 | 0.61513 ± 0.03186 |
+| 50% incumbent + 50% Run B | 0.42982 ± 0.01793 | 0.35288 ± 0.01960 | 0.62219 ± 0.03197 |
+| PARaBra every-state (one fit) | 0.43848 | 0.37635 | 0.56716 |
+
+Run B's seeds score 0.42394, 0.41250 and 0.39986 on all rows.
+
+**Disposition, the December 22 rule as the script applies it.**
+- **Run A.** Standalone against the incumbent: −0.00320 [−0.02718, +0.02043]. The
+  blends at 0.1, 0.25 and 0.5 give +0.00510 [+0.00255, +0.00828], +0.01078
+  [+0.00434, +0.01861] and +0.01414 [+0.00144, +0.02875]. All three meet the ensemble
+  criterion, and the script printed **KEEP for ranking study**. Standalone against
+  matched control, descriptive: all +0.01630 [−0.00425, +0.04594], new +0.03518
+  [+0.01353, +0.06896], known −0.04891 [−0.07790, −0.02510].
+- **Run B.** Standalone against the incumbent: −0.00161 [−0.02371, +0.01822]. The
+  blends give +0.00322 [+0.00121, +0.00577], +0.00674 [+0.00164, +0.01293] and
+  +0.00884 [−0.00168, +0.02054]. Weights 0.1 and 0.25 meet the ensemble criterion, and
+  the script printed **KEEP for ranking study**. Standalone against matched control,
+  descriptive: all +0.01789 [−0.00169, +0.04314], new +0.02703 [+0.00538, +0.05763],
+  known −0.02020 [−0.04285, +0.00268].
+
+Neither standalone meets the standalone criterion. Both are retrospective 2024
+development results.
+
+**Registered descriptive results.** Paired differences between two jobs use
+`average_checkpoints.py --control-job` with an environment bootstrap, conditional on
+the trained ensembles. Outputs: `megasem_targets_v2_20261227/vs_6227197/` and
+`two_target_20261227/vs_6240405/`.
+- **Run A against 6227197:** all +0.00004 [−0.00063, +0.00072], new −0.00036
+  [−0.00112, +0.00036], known +0.00073 [−0.00026, +0.00186]. The v1 offset had no
+  effect on ranking. The 12-24 ranking result stands, and only its calibration was
+  invalid.
+- **Run B against Run A:** all +0.00159 [−0.00671, +0.00896], new −0.00815 [−0.01687,
+  +0.00035], known +0.02871 [+0.02195, +0.03615].
+- **Against PARaBra's every-state predictions,** resampling environments and the run's
+  seeds:
+  - Run B: all −0.01909 [−0.04513, −0.00093], new −0.03427 [−0.06213, −0.01275],
+    known +0.03654 [+0.00345, +0.06628]. It is ahead in 6 of 22 environments on all
+    rows.
+  - Run A: all −0.02072 [−0.03924, −0.00724], new −0.02612 [−0.04936, −0.00852], known
+    +0.00777 [−0.02303, +0.03451].
+- **Raw epoch-400 env-MSE,** mean over seeds (seed SD), split per environment:
+
+| Job | Env-MSE | Bias² | Within | Mean bias (Mg/ha) | SD ratio |
+|---|---:|---:|---:|---:|---:|
+| Matched control 6156679 | 12.927 (1.099) | 9.118 | 3.808 | −0.61 | 0.97 |
+| v1 targets 6227197 | 65.861 (4.520) | 62.542 | 3.319 | +6.83 | 0.73 |
+| Run A 6240405 | 12.014 (0.135) | 9.111 | 2.903 | −0.61 | 0.54 |
+| Run B 6240404 | 12.580 (0.126) | 9.192 | 3.388 | −0.65 | 0.87 |
+
+  Centering restored the environment-level calibration to control's. Run A's
+  within-environment error is lower because its predictions are shrunken like its
+  targets (SD ratio 0.54).
+- **Similarity to PARaBra,** mean within-environment r over 22 environments:
+  prediction r is 0.741 for control, 0.841 for Run B and 0.867 for Run A (v1: 0.867);
+  error r is 0.773, 0.858 and 0.883.
+
+Also computed, not registered: an equal average of control and Run A (three seeds
+each) scores 0.42300 all, 0.34440 new and 0.61690 known. The rebuilt ensembles
+reproduce the analyses' env-PCC to 4.5e-5. Script and outputs:
+`two_target_20261227/descriptive/` (`compare_12_27.py`, `similarity.csv`,
+`versus_parabra.csv`, `calibration_epoch400.csv`, `run.log`).
+
+**Expectations against results.**
+- **Run A:** ranking within 0.01 of 6227197 (observed +0.00004). Env-MSE near 12.9
+  (12.0), with bias² near 9.1 (9.11). As expected.
+- **Run B:** new hybrids between 0.315 and 0.351 (0.342), and all rows between 0.40
+  and 0.435 (0.419), as expected. Known hybrids came in below the expected 0.62
+  (0.604). It did not reach the blend (0.435).
+
+**Reading.**
+- **The offset was a calibration defect only.** The MegaSEM-target ranking result
+  (new +0.035, known −0.049) is what fitted values do.
+- **One model with both targets interpolates rather than combines.** Against Run A it
+  wins back 0.029 on known hybrids, loses 0.008 on new ones, and ties on all rows. With
+  one training run it comes within 0.004 of averaging its two parents (0.419 against
+  0.423).
+- **The 0.435 blend comes mostly from the incumbent's ten-model ensemble, not from
+  combining targets.**
+- **The gap to PARaBra is new hybrids.** Every neural model is ahead on known hybrids
+  and behind on new ones (Run B −0.034), and none reaches the teacher on new hybrids
+  (best 0.3625, the blend). The student trains on teacher values only for the 4,933
+  training hybrids. 959 of the 1,063 hybrids in the 2024 template are not among them,
+  although the fit already gives the teacher's values for every genotyped hybrid in
+  every fitted environment.
+
+**Next, not registered.**
+1. Add teacher values for unobserved genotyped pairs (including the 2024 hybrids in
+   the training environments) as second-target-only rows. This uses test genotypes
+   but no 2024 yields, as the kernel methods do. It needs a user decision, because it
+   moves the student closer to a copy of PARaBra.
+2. Forward folds with fold-specific fits, for any generalization claim. The ablation
+   found the coupling inactive on history (−0.0097).
