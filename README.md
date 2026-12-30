@@ -10,9 +10,9 @@ The G2F competition challenges participants to predict grain yield for maize hyb
 
 | Split | Years | Purpose |
 |-------|-------|---------|
-| Train | 2014–2022 | Model fitting |
-| Validation | 2023 (or LEO holdout) | Early stopping & hyperparameter selection |
-| Test | 2024 | Final evaluation |
+| Train | 2014–2022 for a 2023 holdout, 2014–2023 with `FULL_DATA=True` | Model fitting |
+| Validation | 2023 or LEO | With full-data training, LEO monitors in-sample fit and the ensemble uses fixed checkpoints |
+| Development benchmark | 2024 | Retrospective comparison of models and ensembles |
 
 Each sample consists of:
 - **Genotype (G):** 2,024 SNP marker tokens (encoded as 0 / 0.5 / 1) or GRM-standardized continuous features
@@ -81,8 +81,23 @@ Composite losses are specified via `LOSS` (e.g., `"envpcc"`, `"mse+envpcc"`) wit
 | `envspearman` | 1 − macro-averaged per-environment Spearman correlation (differentiable via soft ranks) |
 | `spearman` | 1 − global differentiable Spearman correlation |
 | `envmse` | Macro-averaged per-environment MSE |
+| `envpairsoft` | Pairwise cross-entropy with sigmoid targets from observed yield gaps |
 | `ktau` | Differentiable Kendall-tau ranking loss |
 | `xi` | Reserved placeholder; `build_loss("xi")` raises until `XiLoss.forward()` is implemented |
+
+`envpairsoft` averages comparisons within each environment and then
+weights environments equally. It compares the supplied rows; aggregate physical
+replicates before use if pair-level weighting is required. Environments with
+fewer than two rows are omitted; an all-singleton batch returns differentiable
+zero. `--ranking_temperature` (default 1) sets the temperature. Normal training fits one population
+SD on its actual training targets and divides predictions and targets by it
+inside the loss. The temperature uses those globally scaled units;
+the model outputs and calibration targets retain their existing units. An
+explicit positive `--ranking_target_scale` overrides that training-only fit.
+The controlled suite already standardizes its targets and defaults to scale 1.
+Scales, temperature and delta must be finite and positive. These losses do not fit environment mean yield,
+so their raw outputs have no absolute-yield calibration claim. Any fitted scale
+must come from training rows. No per-environment standardization is applied.
 
 ### Contrastive Learning (Optional)
 
@@ -112,7 +127,7 @@ Key flags:
 
 | Flag | Values | Purpose |
 |------|--------|---------|
-| `--val_scheme` | `year`, `leo`, `proxy_same_tester` | Select validation split; `leo` remains the primary checkpoint-selection scheme |
+| `--val_scheme` | `year`, `leo`, `proxy_same_tester`, `backtest` | Select the validation or historical transfer protocol |
 | `--checkpoint_tag` | `best_leo`, `best_scale`, `latest` | Eval alias loaded from `checkpoint_manifest.json` |
 | `--calibration_mode` | `none`, `env_affine` | Environment-only affine calibration, `softplus(a(E)) * rank_pred + b(E)`, preserving within-env rank order |
 | `--contrastive_warmup_epochs` / `--contrastive_ramp_epochs` | integer | Sweep e-contrastive schedule without changing the trunk loss |
@@ -140,7 +155,7 @@ python -u scripts/stack_predictions.py \
   --test-predictions "data/results/2024_candidates/*_scored_predictions.csv"
 ```
 
-`scripts/eval.py` writes no-leak audit artifacts under `data/results/`: scored predictions with `Env,id,Actual,Pred,model_name,checkpoint_dir`, per-environment metrics, seen/novel hybrid metrics, tester metrics, prediction-scale slope/intercept diagnostics, and a run-level test metrics CSV. The 2024 labels in `y_test.csv` are used only in this final reporting path.
+`scripts/eval.py` writes scored predictions, per-environment metrics, seen/novel hybrid metrics, tester metrics, prediction-scale diagnostics and a run-level metrics CSV under `data/results/`. The 2024 labels in `y_test.csv` guide retrospective development. A prospective assessment requires a frozen recipe and separate untouched data.
 
 SINN-style structured-interaction ablations are available through `scripts/train_sinn.py` and `slurm/sinn_pipeline.sh`. They fit split-aware decomposition targets and support explicit additive output plus bilinear interaction with differential LR for encoder fine-tuning.
 
@@ -153,6 +168,111 @@ sbatch train.slurm
 ```
 
 Edit the environment variables at the top of `train.slurm` to configure the model and hyperparameters. Training logs, checkpoints, and evaluation results are saved to `logs/`, `checkpoints/`, and `data/results/` respectively. Metrics are tracked via [Weights & Biases](https://wandb.ai/).
+
+`DIAGNOSTICS_INTERVAL=25` enables fixed-panel diagnostics in `scripts/train.py`;
+`selection_free.slurm` enables them by default. `DIAGNOSTICS_HYBRIDS_PER_ENV=64`
+and `DIAGNOSTICS_SEED=0` select pairs without labels, retaining every plot
+replicate of each selected pair. The panel is independent of the training seed
+and sampler. Panels can differ when the actual training/validation partitions
+differ; the saved row manifests and hashes identify each panel exactly.
+`checkpoints/<run>/diagnostics/` contains those manifests, predictions, shared
+PCC/MSE scores and environment-level bootstrap SDs, plus within/between-tester
+PCC contributions and family-centered PCC. The manifest records training-pair
+overlap. With `FULL_DATA=True`, the LEO panel is in-sample.
+
+W&B logs six total-head trends per panel under `diagnostics/<panel>/total/`.
+They cover macro env-PCC, macro env-MSE, family-centered PCC, the between-tester PCC
+contribution, interaction contrast PCC and crossover balanced accuracy.
+Validation also logs new-hybrid env-PCC when that subset exists. Undefined
+values and interactions with insufficient coverage are skipped. Both heads,
+all subsets, within-tester interactions and bootstrap summaries remain in the
+local files. Rank-head MSE is omitted. Collection preserves the
+PyTorch RNG and uses unpadded distributed shards. These diagnostics do not
+feed the loss, stopping rule, or checkpoint selection. They measure fitting and
+failure modes, and are not a validated predictor of future-year accuracy.
+
+`scripts/score_predictions.py --diagnostics` applies the same family and genetic
+novelty measurements to saved predictions, writing `diagnostic_scores.csv` and
+`diagnostic_per_env.csv`. Each source file is scored separately; checkpoint
+files are not silently averaged into an ensemble. This path reads 2024 labels
+and must be reported as retrospective development when used to guide choices.
+
+`scripts/score_predictions.py --interactions` adds a direct G×E diagnostic.
+It freezes up to 64 observed environment pairs and up to 12 common hybrids
+per pair, using identifiers only. For every selected pair of hybrids it scores
+the difference between their yield gaps in the two environments. All four
+corners must be observed; plot replicates are averaged first. Output includes
+the fixed designs, source contrasts, and `interaction_scores.csv`, separately
+for all and within-tester rectangles. Correlation uses both orientations of
+each contrast and equal total weight per environment pair. Crossovers are
+reported separately because environment-dependent scaling can create raw
+contrasts while preserving ranks. `--rank-only NAME` omits contrast error and
+skill in yield units for that model. The zero-interaction error is the baseline.
+The endpoint/seed bootstrap preserves shared IDs but gives approximate,
+conditional diagnostic intervals; it does not resolve phenotype noise,
+relatedness between different hybrids, or model-selection uncertainty.
+The same measurements run on the fixed panels during instrumented training.
+Interaction corners are chosen jointly from each partition's full observed
+metadata. Collection adds the required complete pairs and their replicates to
+the inference batch; ordinary PCC still uses its original fixed panel only.
+Separate collection-row manifests make this coverage explicit. Fewer than
+three environments, three hybrids, three environment pairs, or six rectangles
+is marked `insufficient_coverage`, with contrast correlation and bootstrap
+intervals omitted. Passing this minimal guard does not establish population
+representativeness or validate the approximate intervals.
+
+Controlled learnability tests use the actual FullTransformer at a small size:
+
+```bash
+CONTROLLED_LEARNING=True sbatch -J controlled-learning debug.slurm
+# Or use one CPU thread without SLURM:
+python scripts/train.py --controlled_learning True --control_device cpu \
+  --control_output_dir data/results/controlled_learning_cpu
+# Compare all isolated objectives on the fixed synthetic controls:
+CONTROLLED_LEARNING=True \
+CONTROL_OBJECTIVES="mse envpcc envpairsoft" \
+  sbatch -J objective-controls debug.slurm
+```
+
+Defaults are three seeds and 400 fixed optimizer steps for additive,
+planted-interaction and independently shuffled-label targets, with both
+isolated MSE and env-PCC objectives. Separate roles hold out pairs, genotypes,
+environments, or both; target normalization and analytical reference fits
+use training rows only. `protocol.json` records the criteria before training.
+Results include final checkpoints, predictions, learning curves, shared-score
+intervals, direct interaction scores and `outcomes.csv`. Existing results are
+never overwritten. Command completion means the measurements finished;
+`outcomes.csv` separately records failed learning criteria. These controls
+test a small model with isolated losses, not the full production-scale,
+regularized training recipe, CSV preprocessing pipeline or field transfer.
+`CONTROL_OBJECTIVES`, `CONTROL_SEEDS`, `CONTROL_STEPS` and `RANKING_TEMPERATURE`
+configure the controlled SLURM path; their defaults retain
+the original MSE/env-PCC comparison. Direct CLI equivalents include
+`--control_objectives` and `--control_seeds`. The suite records objective values,
+per-environment scores, and fixed-grid genetic-effect curves/crossover locations
+for the planted interaction. All comparisons use the same training-only global
+target normalization. MSE skill is reported only for the MSE baseline; the other
+objectives use ranking/interaction criteria and omit yield-scale error claims.
+
+The 2024 launcher accepts `LOSS` and `RANKING_TEMPERATURE` overrides while
+retaining environment-stratified sampling for `envpairsoft`. For example:
+
+```bash
+CELLS="1 2 3" LOSS=envpairsoft ANALYZE_2024=True sbatch selection_free.slurm
+```
+
+`ANALYZE_2024=True` runs the existing checkpoint averager after all cells succeed.
+Its seed-inclusive comparison uses control 6156679, the five-seed control/Wide
+& Deep incumbent (6156679/6193075), and fixed candidate weights 0/0.1/0.25/0.5.
+`ensemble_env_seed_*` outputs recompute normalizations after resampling seeds.
+The original `scores.csv` intervals condition on the fixed trained ensemble.
+The local `new_within_tester` rows measure family-centered PCC on new hybrids.
+After fixing blend weights using full environments, the scorer subtracts each
+environment and tester group's new-hybrid mean from yields and separately
+from predictions, then scores the residuals by environment. Only the all-row
+comparison determines the experiment disposition.
+Raw epoch-400 yield-scale metrics are reported separately. All 2024-guided
+choices remain retrospective development.
 
 ### Key Environment Variables
 

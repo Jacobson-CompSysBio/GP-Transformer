@@ -21,6 +21,7 @@ from models.config import *
 from models.model import *
 from utils.checkpoints import resolve_checkpoint_path
 from utils.loss import macro_env_pearson
+from utils.scoring import read_id_env
 from utils.utils import *
 
 RESULTS_DIR = Path("data/results")
@@ -334,8 +335,7 @@ def save_scoreboard(
     selection, to analyze final behavior by environment, novelty, and tester.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
-    train_x = pd.read_csv(Path(DATA_DIR) / "X_train.csv", usecols=["id"])
-    train_hybrids = set(train_x["id"].astype(str).apply(extract_hybrid_name))
+    train_hybrids = set(read_id_env(Path(DATA_DIR) / "X_train.csv")["Hybrid"])
 
     scored = df.copy()
     scored["Hybrid"] = scored["Hybrid"].astype(str)
@@ -520,11 +520,101 @@ def load_model(device: torch.device,
 
     return model, y_scalers, env_scaler, marker_stats, g_input_type, env_categorical_mode, parent_vocab
 
+def _test_metric_payload(results) -> dict:
+    columns = {
+        "pearson": "global_pcc",
+        "mse": "global_mse",
+        "pred_slope": "pred_slope",
+        "pred_intercept": "pred_intercept",
+        "rank_pred_slope": "rank_pred_slope",
+        "rank_pred_intercept": "rank_pred_intercept",
+        "env_avg_pearson": "env_pcc",
+        "env_avg_mse": "env_mse",
+        "env_avg_pearson_weighted": "env_pcc_weighted",
+    }
+    return {f"test/{name}": float(results[column]) for name, column in columns.items()
+            if column in results and pd.notna(results[column])}
+
+
+def collect_checkpoint_scores(checkpoint_dir: str) -> pd.DataFrame:
+    """Every scored checkpoint of one run, from the per-checkpoint metrics CSVs.
+
+    Each CSV records the checkpoint_dir it came from, so a run's checkpoints are found by that
+    field rather than by rebuilding the run name.
+    """
+    wanted = str(Path(checkpoint_dir).resolve())
+    rows = []
+    for path in sorted(RESULTS_DIR.glob("*_test_metrics.csv")):
+        try:
+            frame = pd.read_csv(path)
+        except Exception:
+            continue
+        if frame.empty or "checkpoint_dir" not in frame.columns:
+            continue
+        rows.append(frame[frame["checkpoint_dir"].astype(str) == wanted])
+    if not rows:
+        return pd.DataFrame()
+    scores = pd.concat(rows, ignore_index=True)
+    tag = scores["checkpoint_tag"].astype(str)
+    scores["epoch"] = pd.to_numeric(tag.str.extract(r"epoch_0*(\d+)$")[0], errors="coerce")
+    return scores.dropna(subset=["epoch"]).sort_values("epoch").reset_index(drop=True)
+
+
+def publish_checkpoint_scores(run, checkpoint_dir: str) -> int:
+    """Log a run's 2024 scores against checkpoint epoch, as one curve on the training run.
+
+    The scoring itself already happened one checkpoint at a time; this adds the W&B record in a
+    single resume rather than re-opening the run sixteen times. The summary's best epoch is
+    descriptive: the protocol averages checkpoints and selects none.
+    """
+    scores = collect_checkpoint_scores(checkpoint_dir)
+    if scores.empty:
+        print(f"[WARNING] no scored checkpoints found for {checkpoint_dir}; nothing published")
+        return 0
+
+    run.define_metric("test/epoch")
+    for name in _test_metric_payload(scores.iloc[-1]):
+        run.define_metric(name, step_metric="test/epoch")
+    run.define_metric("test2024/epoch")
+    run.define_metric("test2024/*", step_metric="test2024/epoch")
+    for _, row in scores.iterrows():
+        run.log({
+            "test/epoch": int(row["epoch"]),
+            **_test_metric_payload(row),
+            "test2024/epoch": int(row["epoch"]),
+            "test2024/env_pcc": float(row["env_pcc"]),
+            "test2024/env_pcc_weighted": float(row["env_pcc_weighted"]),
+            "test2024/env_mse": float(row["env_mse"]),
+            "test2024/global_pcc": float(row["global_pcc"]),
+        })
+
+    pcc = scores["env_pcc"].astype(float)
+    # Historical test/* summaries describe the evaluated checkpoint, never a best-on-2024 pick.
+    run.summary.update(_test_metric_payload(scores.iloc[-1]))
+    run.summary["test/checkpoint_tag"] = str(scores.iloc[-1]["checkpoint_tag"])
+    run.summary["test/n_checkpoints"] = int(len(scores))
+    run.summary["test/env_avg_pearson_mean"] = float(pcc.mean())
+    run.summary["test/env_avg_pearson_best_descriptive"] = float(pcc.max())
+    run.summary["test/env_avg_pearson_best_epoch_descriptive"] = int(scores.loc[pcc.idxmax(), "epoch"])
+    run.summary["test2024/n_checkpoints"] = int(len(scores))
+    run.summary["test2024/env_pcc_mean"] = float(pcc.mean())
+    run.summary["test2024/env_pcc_last"] = float(pcc.iloc[-1])
+    run.summary["test2024/env_pcc_best_descriptive"] = float(pcc.max())
+    run.summary["test2024/env_pcc_best_epoch_descriptive"] = int(scores.loc[pcc.idxmax(), "epoch"])
+    print(f"[WANDB] published {len(scores)} checkpoint scores for {Path(checkpoint_dir).name} "
+          f"(mean env_pcc {pcc.mean():.5f}, last {pcc.iloc[-1]:.5f})")
+    return int(len(scores))
+
+
 def main():
     args = parse_args()
 
     model_type = resolve_model_type(args)
     model_base_type, _ = split_runtime_suffix(model_type)
+    checkpoint_tag = getattr(args, "checkpoint_tag", None)
+    if checkpoint_tag and checkpoint_tag != "best_leo":
+        # other checkpoints of the same run (epoch_0300, best_scale, ...) get their own output files
+        model_type = f"{model_type}_{checkpoint_tag}"
 
     # set up wand tracking
     load_dotenv()
@@ -545,6 +635,13 @@ def main():
         print("[WARNING] No WandB run ID found. Starting a new run.")
         run_kwargs.update(dict(name=f"eval_{model_type}"))
     run = wandb.init(**run_kwargs)
+
+    if getattr(args, "publish_checkpoint_scores", False):
+        if not args.checkpoint_dir:
+            raise ValueError("--publish_checkpoint_scores needs --checkpoint_dir")
+        publish_checkpoint_scores(run, args.checkpoint_dir)
+        run.finish()
+        return
 
     # load model
     device = torch.device(f"cuda:{0}" if torch.cuda.is_available() else "cpu")
@@ -604,15 +701,8 @@ def main():
         print(f"Env PCC: {pcc}")
 
     # log metrics
-    run.summary["test/pearson"] = float(results['global_pcc'])
-    run.summary["test/mse"] = float(results['global_mse'])
-    run.summary["test/pred_slope"] = float(results['pred_slope'])
-    run.summary["test/pred_intercept"] = float(results['pred_intercept'])
-    run.summary["test/rank_pred_slope"] = float(results['rank_pred_slope'])
-    run.summary["test/rank_pred_intercept"] = float(results['rank_pred_intercept'])
-    run.summary["test/env_avg_pearson"] = float(results['env_pcc'])
-    run.summary["test/env_avg_mse"] = float(results['env_mse'])
-    run.summary["test/env_avg_pearson_weighted"] = float(results['env_pcc_weighted'])
+    run.summary.update(_test_metric_payload(results))
+    run.summary["test/checkpoint_tag"] = checkpoint_tag or "latest"
     run.summary["test/model_type"] = model_type
     run.summary["test/model_base_type"] = model_base_type
 
@@ -630,17 +720,7 @@ def main():
         "test/tester_metrics_table": wandb.Table(dataframe=tester_metrics_df),
     })
 
-    run.log({
-        "test/pearson": float(results['global_pcc']),
-        "test/env_avg_pearson": float(results['env_pcc']),
-        "test/env_avg_pearson_weighted": float(results['env_pcc_weighted']),
-        "test/mse": float(results['global_mse']),
-        "test/env_avg_mse": float(results['env_mse']),
-        "test/pred_slope": float(results['pred_slope']),
-        "test/pred_intercept": float(results['pred_intercept']),
-        "test/rank_pred_slope": float(results['rank_pred_slope']),
-        "test/rank_pred_intercept": float(results['rank_pred_intercept']),
-    })
+    run.log(_test_metric_payload(results))
 
     # plot image
     run.log({"test/pred_vs_actual": wandb.Image(str(plot_path))})

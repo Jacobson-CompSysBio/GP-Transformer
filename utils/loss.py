@@ -1,3 +1,5 @@
+import math
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -58,7 +60,80 @@ def moe_load_balance_loss(gate_weights: torch.Tensor, num_experts: int):
     loss = num_experts * torch.sum(f_i * P_i)
     return loss
 
+def masked_ranking_term(loss_function, pred, target, mask, env_id):
+    """The ranking loss on the rows a mask keeps, for a second target such as distillation values.
+
+    Rows without that target drop out instead of being filled. Every environment loss here uses
+    local batch statistics only, so ranks may keep different rows without breaking DDP. Returns a
+    zero scalar that still carries a gradient when the mask keeps nothing.
+    """
+    pred = pred.reshape(-1)
+    keep = mask.reshape(-1).to(pred.device).bool()
+    if not bool(keep.any()):
+        return pred.sum() * 0.0
+    value, _ = loss_function(pred[keep], target.reshape(-1).to(pred.device)[keep],
+                             env_id=env_id.reshape(-1).to(pred.device)[keep])
+    return value
+
+
 ### per-env losses ###
+ENV_RANKING_OBJECTIVES = ("envpairsoft",)
+
+
+def uses_environment_loss(name):
+    terms = {term.strip().lower() for term in name.split("+")}
+    return bool(terms & {"envpcc", "envmse", "envccc", "envspearman", *ENV_RANKING_OBJECTIVES})
+
+
+def ranking_loss_scale(name, train_targets, explicit=None):
+    """Fit one population SD on actual training targets for comparison losses."""
+    terms = {term.strip().lower() for term in name.split("+")}
+    value = explicit
+    if value is None:
+        value = (torch.as_tensor(train_targets, dtype=torch.float64).std(unbiased=False).item()
+                 if terms.intersection(ENV_RANKING_OBJECTIVES) else 1.0)
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("ranking target scale must be finite and positive")
+    return float(value)
+
+
+class EnvironmentRankingLoss(nn.Module):
+    """Average comparisons within each environment, then equally over environments.
+
+    The temperature uses target units after division by target_scale.
+    Targets are fixed supervision; no per-environment variance normalization
+    removes gap magnitudes.
+    """
+
+    def __init__(self, objective, temperature=1.0, target_scale=1.0):
+        super().__init__()
+        if objective not in ENV_RANKING_OBJECTIVES:
+            raise ValueError(f"Unknown environment ranking objective: {objective}")
+        if not math.isfinite(temperature) or temperature <= 0:
+            raise ValueError("ranking temperature must be finite and positive")
+        if not math.isfinite(target_scale) or target_scale <= 0:
+            raise ValueError("ranking target scale must be finite and positive")
+        self.objective = objective
+        self.temperature = temperature
+        self.target_scale = target_scale
+
+    def forward(self, pred, target, env_id):
+        pred = pred.reshape(-1).float() / self.target_scale
+        target = target.detach().reshape(-1).to(pred.device).float() / self.target_scale
+        env_id = env_id.to(pred.device)
+        losses = []
+        for env in torch.unique(env_id):
+            mask = env_id == env
+            p, t = pred[mask], target[mask]
+            if p.numel() < 2:
+                continue
+            i, j = torch.triu_indices(p.numel(), p.numel(), offset=1, device=pred.device)
+            predicted_gap, target_gap = p[i] - p[j], t[i] - t[j]
+            probabilities = torch.sigmoid(target_gap / self.temperature)
+            losses.append(F.binary_cross_entropy_with_logits(predicted_gap / self.temperature, probabilities))
+        return torch.stack(losses).mean() if losses else pred.sum() * 0.0
+
+
 def envwise_spearman(pred, target, env_id):
     """
     pred: [B, 1] or [B] (float)
@@ -921,7 +996,8 @@ class CompositeLoss(nn.Module):
         return total, parts
 
 # loss builder
-def build_loss(name: str, weights: str = None) -> CompositeLoss:
+def build_loss(name: str, weights: str = None, *, ranking_temperature: float = 1.0,
+               ranking_target_scale: float = 1.0) -> CompositeLoss:
     """
     name: string like "mse", "pcc", "mse+pcc", "envmse+tau+xi", etc.
     weights: comma-separated weights for each loss term, in order (e.g. "1.0,0.5,0.1")
@@ -936,6 +1012,9 @@ def build_loss(name: str, weights: str = None) -> CompositeLoss:
         ws = [1.0] * len(terms)
     
     def make_one(term: str) -> Tuple[str, _CallableLoss, float]:
+        if term in ENV_RANKING_OBJECTIVES:
+            return term, _CallableLoss(EnvironmentRankingLoss(term, ranking_temperature, ranking_target_scale),
+                                       expects_env=True, name=term)
         if term == "mse":
             return term, _CallableLoss(nn.MSELoss(), expects_env=False, name=term)
         if term == "pcc":

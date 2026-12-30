@@ -3,6 +3,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import numpy as np
@@ -109,6 +110,84 @@ class CliDefaultTests(unittest.TestCase):
 
 @unittest.skipIf(not HAS_DATASET_RUNTIME, "torch/transformers are required for dataset tests")
 class DatasetSplitTests(unittest.TestCase):
+    def test_training_targets_replace_listed_pairs_in_training_split_only(self):
+        from utils.dataset import GxE_Dataset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_synthetic_gxe_data(root)
+            for name in ("X_train.csv", "y_train.csv"):  # a second plot of the first pair
+                frame = pd.read_csv(root / name)
+                pd.concat([frame, frame.head(1)], ignore_index=True).to_csv(root / name, index=False)
+            common = dict(data_path=f"{root}/", scale_targets=False, val_scheme="leo",
+                          leo_val_envs={"LOC1_2019"}, leo_train_on_val_envs=True)
+            base = GxE_Dataset(split="train", **common)
+            pairs = base.meta[["Env", "Hybrid"]].drop_duplicates()
+            listed = pairs[pairs.Env != "LOC5_2023"].assign(Yield_Mg_ha=100.0 + np.arange(len(pairs) - 8))
+            path = root / "targets.csv"
+            listed.to_csv(path, index=False)
+
+            train = GxE_Dataset(split="train", training_targets_path=str(path), **common)
+            expected = base.meta[["Env", "Hybrid"]].merge(listed, on=["Env", "Hybrid"], how="left")["Yield_Mg_ha"]
+            replaced = expected.notna().to_numpy()
+            self.assertEqual(int(replaced.sum()), 33)
+            np.testing.assert_array_equal(train.replaced_target_mask, replaced)
+            np.testing.assert_allclose(train.total_series.to_numpy()[replaced], expected.to_numpy()[replaced])
+            np.testing.assert_allclose(train.total_series.to_numpy()[~replaced], base.total_series.to_numpy()[~replaced])
+            self.assertEqual(train.total_series.iloc[0], train.total_series.iloc[-1])
+            np.testing.assert_allclose(train.y_data["Yield_Mg_ha"], base.y_data["Yield_Mg_ha"])
+
+            with self.assertRaises(ValueError):
+                GxE_Dataset(split="val", training_targets_path=str(path), scaler=train.scaler,
+                            parent_vocab=train.parent_vocab, **common)
+            for bad in (pd.concat([listed, listed.head(1)]), listed.assign(Yield_Mg_ha=np.nan)):
+                bad.to_csv(path, index=False)
+                with self.assertRaises(ValueError):
+                    GxE_Dataset(split="train", training_targets_path=str(path), **common)
+
+    def test_distill_targets_add_a_masked_second_target_in_training_split_only(self):
+        import torch
+        from utils.dataset import GxE_Dataset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_synthetic_gxe_data(root)
+            common = dict(data_path=f"{root}/", val_scheme="leo",
+                          leo_val_envs={"LOC1_2019"}, leo_train_on_val_envs=True)
+            base = GxE_Dataset(split="train", scale_targets=True, **common)
+            pairs = base.meta[["Env", "Hybrid"]].drop_duplicates()
+            listed = pairs[pairs.Env != "LOC5_2023"].assign(Yield_Mg_ha=100.0 + np.arange(len(pairs) - 8))
+            path = root / "distill.csv"
+            listed.to_csv(path, index=False)
+
+            train = GxE_Dataset(split="train", scale_targets=True, distill_targets_path=str(path), **common)
+            expected = base.meta[["Env", "Hybrid"]].merge(listed, on=["Env", "Hybrid"], how="left")["Yield_Mg_ha"]
+            covered = expected.notna().to_numpy()
+            np.testing.assert_array_equal(train.distill_mask, covered)
+            # The main target and its scaler are those of a run without the file.
+            np.testing.assert_allclose(train.total_series, base.total_series)
+            scaler = base.label_scalers["total"]
+            self.assertEqual((train.label_scalers["total"].mean, train.label_scalers["total"].std),
+                             (scaler.mean, scaler.std))
+            np.testing.assert_allclose(train.distill_series.to_numpy()[covered],
+                                       scaler.transform(expected.to_numpy()[covered]), rtol=1e-6)
+
+            first = int(np.flatnonzero(covered)[0])
+            last = int(np.flatnonzero(~covered)[0])
+            _, y = train[first]
+            self.assertTrue(bool(y["distill_mask"].item()))
+            np.testing.assert_allclose(float(y["y_distill"]), train.distill_series.iloc[first], rtol=1e-6)
+            self.assertEqual(y["distill_mask"].dtype, torch.bool)
+            _, y = train[last]
+            self.assertFalse(bool(y["distill_mask"].item()))
+            _, y = base[first]
+            self.assertNotIn("y_distill", y)
+
+            with self.assertRaises(ValueError):
+                GxE_Dataset(split="val", scale_targets=True, distill_targets_path=str(path),
+                            scaler=train.scaler, y_scalers=train.label_scalers,
+                            parent_vocab=train.parent_vocab, **common)
+
     def test_proxy_same_tester_validation_is_group_disjoint(self):
         from utils.dataset import GxE_Dataset
 
@@ -202,6 +281,69 @@ class DatasetSplitTests(unittest.TestCase):
             self.assertTrue((train.meta["Year"] < 2024).all())
             self.assertTrue((val.meta["Year"] < 2024).all())
 
+    def test_full_data_training_keeps_the_leo_environments(self):
+        from utils.dataset import GxE_Dataset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_synthetic_gxe_data(root)
+            data_path = f"{root}/"
+            common = dict(data_path=data_path, scale_targets=False, val_scheme="leo",
+                          leo_val_fraction=0.40, leo_seed=11)
+
+            held_out = GxE_Dataset(split="train", **common)
+            full = GxE_Dataset(split="train", leo_train_on_val_envs=True, **common)
+            val = GxE_Dataset(split="val", scaler=full.scaler, leo_val_envs=full.leo_val_envs,
+                              parent_vocab=full.parent_vocab, **common)
+
+            # the same environments are picked; full data trains on them, the holdout run does not
+            self.assertEqual(full.leo_val_envs, held_out.leo_val_envs)
+            self.assertEqual(len(full), len(held_out) + len(val))
+            self.assertTrue(set(val.meta["id"]) <= set(full.meta["id"]))
+            self.assertTrue((full.meta["Year"] < 2024).all())
+
+    def test_parent_metadata_does_not_shift_marker_and_env_blocks(self):
+        from utils.dataset import GxE_Dataset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_synthetic_gxe_data(root)
+            data_path = f"{root}/"
+
+            train = GxE_Dataset(
+                split="train",
+                data_path=data_path,
+                scale_targets=False,
+                val_scheme="leo",
+                leo_val_fraction=0.40,
+                leo_seed=11,
+            )
+
+            self.assertEqual(list(train.g_data.columns), ["m0", "m1", "m2"])
+            self.assertTrue(set(np.unique(train.g_data.to_numpy())) <= {0, 1, 2})
+            self.assertIn("env_000", train.e_cols)
+            self.assertIn("env_001", train.e_cols)
+            self.assertNotIn("parent1", train.e_cols)
+            self.assertNotIn("parent2", train.e_cols)
+
+    def test_hyphenated_env_names_keep_exact_hybrid(self):
+        from utils.dataset import GxE_Dataset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_synthetic_gxe_data(root)
+            x = pd.read_csv(root / "X_train.csv")
+            x["id"] = x["id"].str.replace("LOC1_2019-", "TXH1-Dry_2019-", regex=False)
+            x["Env"] = x["Env"].replace({"LOC1_2019": "TXH1-Dry_2019"})
+            x.to_csv(root / "X_train.csv", index=False)
+
+            train = GxE_Dataset(split="train", data_path=f"{root}/", scale_targets=False)
+
+            hyphenated = train.meta[train.meta["Env"] == "TXH1-Dry_2019"]
+            self.assertGreater(len(hyphenated), 0)
+            self.assertEqual(set(hyphenated["parent1"]), {"P001", "P002", "P003", "P004"})
+            self.assertEqual(set(hyphenated["parent2"]), {"PHP02", "CHK01"})
+
     def test_unseen_parent_maps_to_unk(self):
         from utils.dataset import GxE_Dataset
 
@@ -267,8 +409,194 @@ class EnvAffineCalibrationTests(unittest.TestCase):
         self.assertGreaterEqual(float((rank_diff * total_diff).item()), -1e-7)
 
 
+@unittest.skipIf(not HAS_LOSS_RUNTIME, "torch/torchsort are required to import eval")
+class WandbCheckpointScoreTests(unittest.TestCase):
+    def test_publisher_uses_historical_fields_and_summarizes_the_last_checkpoint(self):
+        from scripts import eval as evaluation
+
+        class Run:
+            def __init__(self):
+                self.summary = {}
+                self.history = []
+                self.definitions = {}
+
+            def define_metric(self, name, **kwargs):
+                self.definitions[name] = kwargs
+
+            def log(self, payload):
+                self.history.append(payload)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkpoint_dir = root / "checkpoints"
+            checkpoint_dir.mkdir()
+            for epoch, pcc in ((50, 0.2), (25, 0.8)):
+                pd.DataFrame([{
+                    "checkpoint_dir": str(checkpoint_dir), "checkpoint_tag": f"epoch_{epoch:04d}",
+                    "global_pcc": 0.1, "global_mse": 4.0, "env_pcc": pcc,
+                    "env_pcc_weighted": pcc + 0.01, "env_mse": 5.0,
+                    "pred_slope": 0.5, "pred_intercept": 1.0,
+                    "rank_pred_slope": 0.4, "rank_pred_intercept": 0.9,
+                }]).to_csv(root / f"run_epoch_{epoch:04d}_test_metrics.csv", index=False)
+            run = Run()
+            with patch.object(evaluation, "RESULTS_DIR", root):
+                self.assertEqual(evaluation.publish_checkpoint_scores(run, str(checkpoint_dir)), 2)
+
+        self.assertEqual([r["test/epoch"] for r in run.history], [25, 50])
+        self.assertEqual([r["test/env_avg_pearson"] for r in run.history], [0.8, 0.2])
+        self.assertEqual(run.summary["test/env_avg_pearson"], 0.2)
+        self.assertEqual(run.summary["test/env_avg_pearson_mean"], 0.5)
+        self.assertEqual(run.summary["test/checkpoint_tag"], "epoch_0050")
+        self.assertEqual(run.summary["test/env_avg_pearson_best_epoch_descriptive"], 25)
+        self.assertEqual(run.summary["test/pearson"], 0.1)
+        self.assertEqual(run.summary["test/mse"], 4.0)
+        self.assertEqual(run.summary["test/env_avg_mse"], 5.0)
+        self.assertEqual(run.summary["test/pred_slope"], 0.5)
+        self.assertEqual(run.summary["test/rank_pred_intercept"], 0.9)
+        self.assertEqual(run.definitions["test/env_avg_pearson"]["step_metric"], "test/epoch")
+        self.assertEqual(run.history[-1]["test2024/env_pcc"], run.summary["test/env_avg_pearson"])
+
+
 @unittest.skipIf(not HAS_LOSS_RUNTIME, "torch/torchsort are required for loss tests")
 class LossBehaviorTests(unittest.TestCase):
+    def test_all_comparison_objectives_request_environment_groups(self):
+        from utils.loss import uses_environment_loss, ENV_RANKING_OBJECTIVES
+
+        for name in (*ENV_RANKING_OBJECTIVES, "envpcc", "mse+envpairsoft"):
+            self.assertTrue(uses_environment_loss(name))
+        self.assertFalse(uses_environment_loss("mse+pcc"))
+
+    def test_comparison_scale_uses_one_training_population_sd(self):
+        import numpy as np
+        from utils.loss import ranking_loss_scale
+
+        training = np.array([1., 2., 4., 9.])
+        self.assertAlmostEqual(ranking_loss_scale("envpairsoft", training), training.std(ddof=0))
+        self.assertEqual(ranking_loss_scale("envpcc", training), 1.)
+        self.assertEqual(ranking_loss_scale("envpairsoft", training, explicit=2.), 2.)
+        for value in (0., -1., float('nan'), float('inf')):
+            with self.assertRaises(ValueError):
+                ranking_loss_scale("envpairsoft", training, explicit=value)
+        with self.assertRaises(ValueError):
+            ranking_loss_scale("envpairsoft", [1., 1.])
+
+    def test_comparison_losses_match_global_rescaling_without_changing_output_units(self):
+        import torch
+        from utils.loss import build_loss, ENV_RANKING_OBJECTIVES
+
+        target = torch.tensor([-1., 0., 2., .2, -.5, 1.])
+        pred = torch.tensor([-.7, .1, 1.2, 1., -.3, .2])
+        env = torch.tensor([0, 0, 0, 4, 4, 4])
+        for name in ENV_RANKING_OBJECTIVES:
+            with self.subTest(objective=name):
+                normalized, _ = build_loss(name)(pred, target, env)
+                raw_pred = (3 * pred + 11).requires_grad_()
+                scaled, _ = build_loss(name, ranking_target_scale=3.)(raw_pred, 3 * target + 11, env)
+                self.assertAlmostEqual(normalized.item(), scaled.item(), places=6)
+                scaled.backward()
+                self.assertTrue(torch.isfinite(raw_pred.grad).all())
+
+    def test_gap_objectives_identify_scale_and_ignore_environment_means(self):
+        import torch
+        from utils.loss import build_loss, ENV_RANKING_OBJECTIVES
+
+        env = torch.tensor([0, 0, 0, 3, 3, 3])
+        target = torch.tensor([-1., 0., 1., -2., 0., 2.], requires_grad=True)
+        shift = torch.tensor([4., 4., 4., -3., -3., -3.])
+        for name in ENV_RANKING_OBJECTIVES:
+            with self.subTest(objective=name):
+                fn = build_loss(name)
+                pred = (target.detach() + shift).requires_grad_()
+                best, _ = fn(pred, target, env)
+                wrong, _ = fn(2 * target.detach() + shift, target, env)
+                self.assertGreater(wrong.item(), best.item() + .01)
+                best.backward()
+                self.assertLess(pred.grad.abs().max().item(), 1e-6)
+                self.assertIsNone(target.grad)
+
+    def test_ranking_losses_macro_average_environments_and_ignore_singletons(self):
+        import torch
+        from utils.loss import build_loss, ENV_RANKING_OBJECTIVES
+
+        pred = torch.tensor([-.8, .5, 2., -.3, .2, .4, 1.2, 100.])
+        target = torch.tensor([0., 1., -1., 0., 1., 2., 3., -100.])
+        env = torch.tensor([2, 2, 7, 7, 7, 7, 7, 10])
+        for name in ENV_RANKING_OBJECTIVES:
+            with self.subTest(objective=name):
+                fn = build_loss(name)
+                combined, _ = fn(pred, target, env)
+                a, _ = fn(pred[:2], target[:2], env[:2])
+                b, _ = fn(pred[2:7], target[2:7], env[2:7])
+                self.assertAlmostEqual(combined.item(), ((a + b) / 2).item(), places=6)
+
+    def test_ranking_losses_are_row_order_and_environment_shift_invariant(self):
+        import torch
+        from utils.loss import build_loss, ENV_RANKING_OBJECTIVES
+
+        pred = torch.tensor([-.7, .1, 1.2, 1., -.3, .2])
+        target = torch.tensor([-1., 0., 2., .2, -.5, 1.])
+        env = torch.tensor([0, 0, 0, 4, 4, 4])
+        order = torch.tensor([4, 0, 2, 5, 3, 1])
+        p_shift = torch.tensor([3., 3., 3., -2., -2., -2.])
+        t_shift = torch.tensor([-2., -2., -2., 5., 5., 5.])
+        for name in ENV_RANKING_OBJECTIVES:
+            with self.subTest(objective=name):
+                fn = build_loss(name)
+                original, _ = fn(pred, target, env)
+                shifted, _ = fn((pred + p_shift)[order], (target + t_shift)[order], env[order])
+                self.assertAlmostEqual(original.item(), shifted.item(), places=6)
+
+    def test_ranking_losses_prefer_correct_order_and_ties_pull_scores_together(self):
+        import torch
+        from utils.loss import build_loss, ENV_RANKING_OBJECTIVES
+
+        target = torch.tensor([-1., 0., 1.])
+        for name in ENV_RANKING_OBJECTIVES:
+            with self.subTest(objective=name):
+                fn = build_loss(name)
+                forward, _ = fn(target, target, torch.zeros(3, dtype=torch.long))
+                reverse, _ = fn(-target, target, torch.zeros(3, dtype=torch.long))
+                self.assertLess(forward.item(), reverse.item())
+        for name in ENV_RANKING_OBJECTIVES:
+            with self.subTest(objective=name):
+                pred = torch.tensor([-1., 1.], requires_grad=True)
+                loss, _ = build_loss(name)(pred, torch.zeros(2), torch.zeros(2, dtype=torch.long))
+                loss.backward()
+                self.assertLess(pred.grad[0].item(), 0)
+                self.assertGreater(pred.grad[1].item(), 0)
+
+    def test_ranking_losses_return_differentiable_zero_for_all_singletons(self):
+        import torch
+        from utils.loss import build_loss, ENV_RANKING_OBJECTIVES
+
+        for name in ENV_RANKING_OBJECTIVES:
+            with self.subTest(objective=name):
+                pred = torch.tensor([-1., 1.], requires_grad=True)
+                loss, _ = build_loss(name)(pred, torch.zeros(2), torch.tensor([0, 1]))
+                loss.backward()
+                self.assertEqual(loss.item(), 0)
+                self.assertTrue(torch.equal(pred.grad, torch.zeros(2)))
+
+    def test_ranking_losses_have_finite_extreme_logit_gradients(self):
+        import torch
+        from utils.loss import build_loss, ENV_RANKING_OBJECTIVES
+
+        for name in ENV_RANKING_OBJECTIVES:
+            with self.subTest(objective=name):
+                pred = torch.tensor([1e4, -1e4], requires_grad=True)
+                loss, _ = build_loss(name)(pred, torch.tensor([-1e3, 1e3]), torch.zeros(2, dtype=torch.long))
+                loss.backward()
+                self.assertTrue(torch.isfinite(loss))
+                self.assertTrue(torch.isfinite(pred.grad).all())
+
+    def test_ranking_losses_reject_invalid_temperature(self):
+        from utils.loss import build_loss
+
+        for value in (0., -1., float("inf"), float("nan")):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    build_loss("envpairsoft", ranking_temperature=value)
+
     def test_xi_loss_fails_fast_until_implemented(self):
         from utils.loss import build_loss
 
@@ -290,6 +618,28 @@ class LossBehaviorTests(unittest.TestCase):
         total_pcc = macro_env_pearson(total_pred, target, env_id, min_samples=2)
         self.assertTrue(torch.all(scale > 0))
         self.assertAlmostEqual(float(rank_pcc), float(total_pcc), places=6)
+
+    def test_masked_ranking_term_scores_only_rows_with_the_second_target(self):
+        import torch
+        from utils.loss import build_loss, masked_ranking_term
+
+        loss_function = build_loss("envpcc")
+        pred = torch.tensor([0.1, 0.9, 0.4, 0.3, 0.8, 0.2, 0.5, 0.7, 0.6, 0.0], requires_grad=True)
+        target = torch.tensor([1.0, 3.0, 2.0, 5.0, 4.0, 9.0, 7.0, 8.0, 6.0, -50.0])
+        env_id = torch.tensor([0, 0, 0, 0, 0, 1, 1, 1, 1, 1])
+        # The last row has no second target: its filled value must not reach the loss.
+        mask = torch.tensor([True] * 9 + [False])
+
+        term = masked_ranking_term(loss_function, pred, target, mask, env_id)
+        expected, _ = loss_function(pred[:9], target[:9], env_id=env_id[:9])
+        self.assertAlmostEqual(float(term), float(expected), places=6)
+        term.backward()
+        self.assertEqual(float(pred.grad[9]), 0.0)
+        self.assertTrue(torch.isfinite(pred.grad).all())
+
+        empty = masked_ranking_term(loss_function, pred, target, torch.zeros(10, dtype=torch.bool), env_id)
+        self.assertEqual(float(empty), 0.0)
+        self.assertTrue(empty.requires_grad)
 
 
 if __name__ == "__main__":

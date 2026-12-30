@@ -21,6 +21,8 @@ from models.config import Config
 from utils.get_lr import get_lr
 from utils.loss import (
     build_loss,
+    uses_environment_loss,
+    ranking_loss_scale,
     GlobalPearsonCorrLoss,
     GenomicContrastiveLoss,
     EnvironmentContrastiveLoss,
@@ -29,9 +31,17 @@ from utils.loss import (
     macro_env_pearson,
     envwise_mse,
     envwise_ccc,
+    masked_ranking_term,
 )
 from utils.utils import *
 from utils.utils import EnvStratifiedSampler, str2bool
+from utils.backtest import order_outer_predictions
+from utils.scoring import prediction_metrics
+from utils.diagnostics import (fixed_panel, diagnostic_metrics, collect_panel_predictions,
+                               interaction_design, interaction_contrasts, summarize_interactions,
+                               interaction_collection_panel)
+from utils.provenance import git_state, write_json, sha256_file
+import pandas as pd
 
 load_dotenv()
 os.environ["WANDB_PROJECT"] = os.getenv("WANDB_PROJECT")
@@ -118,10 +128,38 @@ def _wandb_safe_group_name(name: str, limit: int = 128) -> str:
     digest = hashlib.sha1(name.encode("utf-8")).hexdigest()[:8]
     return f"{name[:limit - 9]}-{digest}"
 
+
+def _wandb_panel_metrics(panel, scores, interaction_rows):
+    """Select total-head trends for W&B. Full tables stay with the checkpoint."""
+    prefix = f"diagnostics/{panel}/total"
+    metrics = {}
+    for row in scores.to_dict("records"):
+        if row["subset"] == "all":
+            for key in ("env_pcc", "env_mse", "family_centered_env_pcc", "between_tester_pcc_component"):
+                metrics[f"{prefix}/all/{key}"] = row[key]
+        elif panel == "validation" and row["subset"] == "new_hybrid":
+            metrics[f"{prefix}/new_hybrid/env_pcc"] = row["env_pcc"]
+    for row in interaction_rows:
+        if row["scope"] == "all" and row["status"] == "scored":
+            for key in ("contrast_pcc", "crossover_balanced_accuracy"):
+                metrics[f"{prefix}/interaction_all/{key}"] = row[key]
+    return {key: float(value) for key, value in metrics.items() if np.isfinite(value)}
+
+
 ### main ###
 def main():
     # setup
     args = parse_args()
+    if args.controlled_learning:
+        from utils.diagnostic_controls import run_controlled_learning
+        outcomes = run_controlled_learning(args.control_output_dir, steps=args.control_steps,
+                                          seeds=args.control_seeds, device=args.control_device,
+                                          objectives=args.control_objectives,
+                                          ranking_temperature=args.ranking_temperature,
+                                          ranking_target_scale=(1.0 if args.ranking_target_scale is None
+                                                                else args.ranking_target_scale))
+        print(outcomes.to_string(index=False))
+        return
     base_run_name = make_run_name(args)
     wandb_run_name = add_runtime_suffix(base_run_name, getattr(args, "seed", None))
     wandb_group_name = _wandb_safe_group_name(base_run_name)
@@ -149,6 +187,45 @@ def main():
     if val_scheme is None:
         val_scheme = "leo" if leo_val else "year"
     val_scheme = str(val_scheme).strip().lower()
+    # Full-data training: the LEO environments stay in training and the LEO split becomes an
+    # in-sample monitor, so nothing is held out and nothing selects a checkpoint from it.
+    # With val_scheme='backtest' the inner LEO environments stay in training and the fold's
+    # held-out rows stay held out.
+    full_data = _get_arg_or_env("full_data", "FULL_DATA", False, str2bool)
+    if full_data and val_scheme not in ("leo", "backtest"):
+        raise ValueError(f"FULL_DATA=True needs val_scheme 'leo' or 'backtest' (got {val_scheme!r})")
+    # Folds over historical rows (scripts/build_forward_folds.py): train on the fold's training
+    # rows, then score best_leo.pt and every fixed-epoch checkpoint on its held-out rows.
+    backtest_assignments_path = _get_arg_or_env(
+        "backtest_assignments_path", "BACKTEST_ASSIGNMENTS_PATH", None, str
+    )
+    backtest_fold_id = _get_arg_or_env("backtest_fold_id", "BACKTEST_FOLD_ID", None, str)
+    if val_scheme == "backtest" and (not backtest_assignments_path or not backtest_fold_id):
+        raise ValueError("VAL_SCHEME=backtest requires BACKTEST_ASSIGNMENTS_PATH and BACKTEST_FOLD_ID")
+    # Fitted values that replace the training yields for the pairs a file lists (for example
+    # MegaSEM fits on the training years). The monitor, diagnostics and scored splits keep
+    # the observed yields.
+    training_targets_path = _get_arg_or_env("training_targets_path", "TRAINING_TARGETS_PATH", None, str)
+    if training_targets_path and not Path(training_targets_path).exists():
+        raise ValueError(f"TRAINING_TARGETS_PATH does not exist: {training_targets_path}")
+    # A second training target (for example MegaSEM fitted values) for the pairs a file lists: the
+    # ranking loss toward it is added with DISTILL_WEIGHT; the main target stays the observed yield.
+    distill_targets_path = _get_arg_or_env("distill_targets_path", "DISTILL_TARGETS_PATH", None, str)
+    distill_weight = _get_arg_or_env("distill_weight", "DISTILL_WEIGHT", 1.0, float)
+    if distill_targets_path and not Path(distill_targets_path).exists():
+        raise ValueError(f"DISTILL_TARGETS_PATH does not exist: {distill_targets_path}")
+    if distill_targets_path and not (math.isfinite(distill_weight) and distill_weight > 0.0):
+        raise ValueError(f"DISTILL_WEIGHT must be finite and positive with DISTILL_TARGETS_PATH, got {distill_weight}")
+    # Fixed-epoch checkpoints (epoch_XXXX.pt) and training past early stopping. After early
+    # stopping fires, best_leo.pt stays at the epoch the recipe would have kept, and training
+    # continues until MIN_EPOCHS so the fixed-epoch checkpoints exist for every run.
+    checkpoint_epochs = {int(e) for e in str(os.getenv("CHECKPOINT_EPOCHS", "")).replace(",", " ").split()}
+    diagnostics_interval = int(os.getenv("DIAGNOSTICS_INTERVAL", "0"))
+    diagnostics_hybrids = int(os.getenv("DIAGNOSTICS_HYBRIDS_PER_ENV", "64"))
+    diagnostics_seed = int(os.getenv("DIAGNOSTICS_SEED", "0"))
+    if diagnostics_interval < 0 or diagnostics_hybrids < 1:
+        raise ValueError("DIAGNOSTICS_INTERVAL must be nonnegative and DIAGNOSTICS_HYBRIDS_PER_ENV positive")
+    min_epochs = _get_arg_or_env("min_epochs", "MIN_EPOCHS", 0, int)
     if val_scheme == "same_tester_novel_cross":
         val_scheme = "proxy_same_tester"
     proxy_validation_mode = str(
@@ -185,6 +262,10 @@ def main():
     )
     envccc_weight = _get_arg_or_env("envccc_weight", "ENVCCC_WEIGHT", 0.10, float)
     huber_weight = _get_arg_or_env("huber_weight", "HUBER_WEIGHT", 0.02, float)
+    huber_delta = _get_arg_or_env("huber_delta", "HUBER_DELTA", 1.0, float)
+    calibration_ramp_zero_at_start = _get_arg_or_env(
+        "calibration_ramp_zero_at_start", "CALIBRATION_RAMP_ZERO_AT_START", False, str2bool
+    )
     debug_probe = _get_arg_or_env("debug_probe", "DEBUG_PROBE", False, str2bool)
     debug_max_steps = _get_arg_or_env("debug_max_steps", "DEBUG_MAX_STEPS", 0, int)
     debug_skip_backward = _get_arg_or_env("debug_skip_backward", "DEBUG_SKIP_BACKWARD", False, str2bool)
@@ -237,13 +318,35 @@ def main():
         leo_val=leo_val,
         leo_val_fraction=leo_val_fraction,
         leo_seed=args.seed,
+        leo_train_on_val_envs=full_data,
         val_scheme=val_scheme,
         proxy_tester=proxy_tester,
         proxy_holdout_frac=proxy_holdout_frac,
         proxy_seed=proxy_seed,
         proxy_disjoint_from_leo=proxy_disjoint_from_leo,
+        backtest_assignments_path=backtest_assignments_path,
+        backtest_fold_id=backtest_fold_id,
+        training_targets_path=training_targets_path,
+        distill_targets_path=distill_targets_path,
     )
+    targets_info = None
+    if training_targets_path:
+        targets_info = {"path": str(Path(training_targets_path).resolve()),
+                        "sha256": sha256_file(training_targets_path),
+                        "rows_replaced": int(train_ds.replaced_target_mask.sum()),
+                        "training_rows": len(train_ds)}
+    distill_info = None
+    if distill_targets_path:
+        distill_info = {"path": str(Path(distill_targets_path).resolve()),
+                        "sha256": sha256_file(distill_targets_path),
+                        "rows_covered": int(train_ds.distill_mask.sum()),
+                        "training_rows": len(train_ds), "weight": distill_weight}
     env_scaler = train_ds.scaler
+    ranking_target_scale = ranking_loss_scale(args.loss, train_ds.total_series.to_numpy(), args.ranking_target_scale)
+    if is_main(rank):
+        print(f"[INFO] Comparison target scale: {ranking_target_scale:.12g}; "
+              f"mode={'automatic_train_only' if args.ranking_target_scale is None else 'explicit'}; "
+              f"training_rows={len(train_ds)}")
     y_scalers = train_ds.label_scalers
     marker_stats = train_ds.marker_stats
     leo_val_envs = train_ds.leo_val_envs  # Pass to val_ds for consistency
@@ -253,6 +356,9 @@ def main():
     if is_main(rank) and val_scheme == "leo":
         print(f"[INFO] Train samples: {len(train_ds):,}, Train envs: {train_ds.env_id_tensor.unique().numel()}")
         print(f"[INFO] LEO val envs: {len(leo_val_envs) if leo_val_envs else 0}")
+        if full_data:
+            print("[INFO] FULL_DATA: the LEO environments are also in training; their scores are an "
+                  "in-sample monitor, and best_leo.pt is not a held-out selection")
     if is_main(rank) and val_scheme == "proxy_same_tester":
         print(f"[INFO] Proxy diagnostics: {json.dumps(train_ds.proxy_info, sort_keys=True)}")
     
@@ -273,13 +379,27 @@ def main():
         proxy_seed=proxy_seed,
         proxy_val_parent1s=proxy_val_parent1s,
         proxy_disjoint_from_leo=proxy_disjoint_from_leo,
+        backtest_assignments_path=backtest_assignments_path,
+        backtest_fold_id=backtest_fold_id,
         parent_vocab=parent_vocab,
     )
-    
+
+    if is_main(rank) and val_scheme == "backtest":
+        print(f"[INFO] Fold {backtest_fold_id}: {json.dumps(train_ds.backtest_info, sort_keys=True, default=str)}")
+        print(f"[INFO] Inner LEO val: n={len(val_ds):,}, envs={val_ds.env_id_tensor.unique().numel()}"
+              + (" (also trained on: FULL_DATA)" if full_data else ""))
     if is_main(rank) and val_scheme == "leo":
         print(f"[INFO] Val samples: {len(val_ds):,}, Val envs: {val_ds.env_id_tensor.unique().numel()}")
     if is_main(rank) and val_scheme == "proxy_same_tester":
         print(f"[INFO] Val samples: {len(val_ds):,}, Val envs: {val_ds.env_id_tensor.unique().numel()}")
+
+    diagnostic_panels = {}
+    if diagnostics_interval:
+        for name, dataset in [("train", train_ds), ("validation", val_ds)]:
+            panel = fixed_panel(dataset.meta, diagnostics_hybrids, diagnostics_seed)
+            design = interaction_design(dataset.meta)
+            collection = interaction_collection_panel(dataset.meta, panel, design)
+            diagnostic_panels[name] = (dataset, panel, collection, design)
 
     train_sampler = DistributedSampler(train_ds, shuffle=True)
     val_sampler = DistributedSampler(val_ds, shuffle=False)
@@ -289,9 +409,9 @@ def main():
     min_samples_per_env = _get_arg_or_env("min_samples_per_env", "MIN_SAMPLES_PER_ENV", 32, int)
     use_batch_sampler = False
     
-    if env_stratified and "envpcc" in args.loss.lower():
+    if env_stratified and uses_environment_loss(args.loss):
         if is_main(rank):
-            print(f"[INFO] Using environment-stratified sampling for envpcc loss")
+            print(f"[INFO] Using environment-stratified sampling for {args.loss} loss")
             print(f"[INFO] min_samples_per_env = {min_samples_per_env}")
         train_sampler = EnvStratifiedSampler(
             env_ids=train_ds.env_id_tensor.tolist(),
@@ -441,7 +561,9 @@ def main():
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     
     # build loss
-    loss_function = build_loss(args.loss, args.loss_weights)
+    loss_function = build_loss(args.loss, args.loss_weights,
+                               ranking_temperature=args.ranking_temperature,
+                               ranking_target_scale=ranking_target_scale)
     
     # contrastive objectives (ablation mode: none, g, e, g+e)
     contrastive_mode = _normalize_choice(
@@ -562,10 +684,52 @@ def main():
         run.define_metric("val_loss", step_metric="epoch")
         run.define_metric("train_loss_epoch/env_avg_pearson", step_metric="epoch")
         run.define_metric("val_loss/env_avg_pearson", step_metric="epoch")
+        if diagnostics_interval:
+            run.define_metric("diagnostics/*", step_metric="epoch")
+            diagnostic_dir = run_ckpt_dir / "diagnostics"
+            diagnostic_dir.mkdir()
+            manifest = {
+                "git": git_state(), "panel_seed": diagnostics_seed,
+                "hybrids_per_env": diagnostics_hybrids, "interval": diagnostics_interval,
+                "role": "fixed-panel diagnostics only; never checkpoint selection",
+                "bootstrap": "1000 environment resamples, seed 0; no seed or model-selection uncertainty",
+                "panels": {},
+            }
+            training_pairs = set(zip(train_ds.meta["Env"], train_ds.meta["Hybrid"]))
+            diagnostic_interactions = {}
+            for name, (_, panel, collection, design) in diagnostic_panels.items():
+                path = diagnostic_dir / f"{name}_rows.csv"
+                panel.to_csv(path, index=False)
+                overlap = np.mean([(e, h) in training_pairs for e, h in zip(panel.Env, panel.Hybrid)])
+                manifest["panels"][name] = {
+                    "rows": len(panel), "pairs": len(panel.drop_duplicates(["Env", "Hybrid"])),
+                    "environments": panel.Env.nunique(), "training_pair_overlap_fraction": float(overlap),
+                    "role": "in_sample" if overlap == 1 else "held_out_pairs" if overlap == 0 else "mixed_overlap",
+                    "path": str(path), "sha256": sha256_file(path),
+                }
+                collection_path = diagnostic_dir / f"{name}_collection_rows.csv"
+                collection.to_csv(collection_path, index=False)
+                design_path = diagnostic_dir / f"{name}_interaction_design.csv"
+                design.to_csv(design_path, index=False)
+                diagnostic_interactions[name] = design
+                manifest["panels"][name]["interaction_design"] = {
+                    "path": str(design_path), "sha256": sha256_file(design_path), "rectangles": len(design),
+                    "collection_path": str(collection_path), "collection_sha256": sha256_file(collection_path),
+                    "collection_rows": len(collection),
+                    "relative_zero_tolerance": 1e-6,
+                    "bootstrap": "environment/hybrid endpoint multiplicities; conditional single-run diagnostic uncertainty",
+                }
+            write_json(diagnostic_dir / "manifest.json", manifest)
+            run.config.update({"diagnostics_interval": diagnostics_interval,
+                               "diagnostics_hybrids_per_env": diagnostics_hybrids,
+                               "diagnostics_seed": diagnostics_seed,
+                               "diagnostics_panel_roles": manifest["panels"]})
 
         # loss tracking
         wandb.config.update({"loss": args.loss,
                              "loss_weights": args.loss_weights,
+                             "ranking_temperature": args.ranking_temperature,
+                             "ranking_target_scale": ranking_target_scale,
                              "selection_metric": "val_loss/env_avg_pearson",
                              "n_embd": args.emb_size,
                              "gxe_layers": args.gxe_layers,
@@ -618,6 +782,14 @@ def main():
                              "calibration_joint_grad_fraction": calibration_joint_grad_fraction,
                              "envccc_weight": envccc_weight,
                              "huber_weight": huber_weight,
+                             "huber_delta": huber_delta,
+                             "full_data": full_data,
+                             "training_targets": targets_info,
+                             "distill_targets": distill_info,
+                             "backtest_fold_id": backtest_fold_id,
+                             "min_epochs": min_epochs,
+                             "checkpoint_epochs": sorted(checkpoint_epochs),
+                             "calibration_ramp_zero_at_start": calibration_ramp_zero_at_start,
                              "contrastive_warmup_epochs": contrastive_warmup_epochs,
                              "contrastive_ramp_epochs": contrastive_ramp_epochs,
                              "use_parent_embeddings": use_parent_embeddings,
@@ -659,6 +831,7 @@ def main():
     best_val_env_pcc = -float("inf")
     best_val_total_env_mse = float("inf")
     last_improved = 0
+    leo_selection_closed_epoch = None  # epoch at which early stopping fired (rank 0)
     iter_num = 0
     t0 = time.time()
     if is_main(rank):
@@ -668,7 +841,10 @@ def main():
         if not calibration_enabled or epoch < calibration_start_epoch:
             return 0.0, True, 0.0
         ramp = max(1, int(calibration_ramp_epochs))
-        weight = min(1.0, float(epoch - calibration_start_epoch + 1) / float(ramp))
+        # zero-at-start (08b0ee5 / j4227430): weight 0 at the start epoch, full at start+ramp.
+        # default: 1/ramp at the start epoch, full one epoch earlier.
+        offset = 0 if calibration_ramp_zero_at_start else 1
+        weight = min(1.0, float(epoch - calibration_start_epoch + offset) / float(ramp))
         detach_rank = epoch < calibration_detach_rank_until_epoch
         rank_grad_scale = 0.0 if detach_rank else float(calibration_joint_grad_fraction)
         return weight, detach_rank, rank_grad_scale
@@ -679,6 +855,160 @@ def main():
             rank_pred = preds.get("rank", total_pred)
             return total_pred, rank_pred
         return preds, preds
+
+    def _run_id():
+        try:
+            return run.id
+        except NameError:  # only rank 0 creates the W&B run
+            return None
+
+    def _build_checkpoint(epoch_num, val_loss_value, val_env_pcc):
+        # collect env scaler and y scalers
+        env_scaler_payload = {
+            "mean": env_scaler.mean_.tolist(),
+            "scale": env_scaler.scale_.tolist(),
+            "var": env_scaler.var_.tolist(),
+            "n_features_in": int(train_ds.scaler.n_features_in_),
+            "feature_names_in": list(train_ds.e_cols)
+        }
+
+        label_scalers_payload = None
+        if hasattr(train_ds, 'label_scalers') and train_ds.label_scalers:
+            label_scalers_payload = {
+                k: {"mean": float(v.mean), "std": float(v.std)}
+                for k, v in train_ds.label_scalers.items()
+            }
+        marker_stats_payload = None
+        if getattr(train_ds, "marker_stats", None):
+            marker_stats_payload = {
+                "p": train_ds.marker_stats["p"].tolist(),
+                "scale": train_ds.marker_stats["scale"].tolist(),
+                "valid": train_ds.marker_stats["valid"].tolist(),
+                "columns": list(train_ds.marker_stats["columns"]),
+            }
+
+        return {
+            "model": model.module.state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "epoch": epoch_num,
+            "val_loss": val_loss_value,
+            "val_env_avg_pearson": val_env_pcc,
+            "config": {
+                "g_enc": args.g_enc,
+                "e_enc": args.e_enc,
+                "ld_enc": args.ld_enc,
+                "gxe_enc": args.gxe_enc,
+                "g_encoder_type": g_encoder_type,
+                "full_transformer": args.full_transformer,
+                "full_tf_mlp_type": full_tf_mlp_type,
+                "block_size": config.block_size,
+                "n_env_fts": config.n_env_fts,
+                "g_layers": args.g_layers,
+                "ld_layers": args.ld_layers,
+                "mlp_layers": args.mlp_layers,
+                "gxe_layers": args.gxe_layers,
+                "n_head": args.heads,
+                "n_embd": args.emb_size,
+                "moe_num_experts": moe_num_experts,
+                "moe_top_k": moe_top_k,
+                "moe_expert_hidden_dim": moe_expert_hidden_dim,
+                "moe_shared_expert": moe_shared_expert,
+                "moe_shared_expert_hidden_dim": moe_shared_expert_hidden_dim,
+                "moe_loss_weight": moe_loss_weight,
+                "g_input_type": g_input_type,
+                "env_categorical_mode": env_categorical_mode,
+                "env_cat_embeddings": (env_categorical_mode == "onehot"),
+                "val_scheme": val_scheme,
+                "training_targets": targets_info,
+                "distill_targets": distill_info,
+                "proxy_tester": proxy_tester if val_scheme == "proxy_same_tester" else None,
+                "proxy_holdout_frac": proxy_holdout_frac if val_scheme == "proxy_same_tester" else None,
+                "proxy_validation_mode": proxy_validation_mode,
+                "proxy_disjoint_from_leo": proxy_disjoint_from_leo,
+                "proxy_diagnostic_info": (
+                    proxy_val_ds.proxy_info
+                    if proxy_val_ds is not None and proxy_val_ds.proxy_info is not None
+                    else None
+                ),
+                "loss": args.loss,
+                "loss_weights": args.loss_weights,
+                "ranking_temperature": args.ranking_temperature,
+                "ranking_target_scale": ranking_target_scale,
+                "scale_targets": args.scale_targets,
+                "calibration_mode": calibration_mode,
+                "use_parent_embeddings": use_parent_embeddings,
+                "use_dual_channel": use_dual_channel,
+                "n_parents": train_ds.n_parents,
+            },
+            "env_scaler": env_scaler_payload,
+            "y_scalers": label_scalers_payload,
+            "marker_stats": marker_stats_payload,
+            "parent_vocab": parent_vocab,
+            "run": {"id": _run_id(),
+                    "name": wandb_run_name}
+        }
+
+    ### fold scoring (val_scheme='backtest') ###
+    # The held-out rows are built after training and only ever scored: they never feed the loss,
+    # early stopping or checkpoint selection.
+    outer_cache = {}
+
+    def outer_dataset():
+        if "ds" not in outer_cache:
+            outer_cache["ds"] = GxE_Dataset(
+                split="outer_val",
+                data_path="data/maize_data_2014-2023_vs_2024_v2/",
+                scaler=env_scaler,
+                y_scalers=y_scalers,
+                scale_targets=args.scale_targets,
+                g_input_type=g_input_type,
+                env_categorical_mode=env_categorical_mode,
+                marker_stats=marker_stats,
+                val_scheme="backtest",
+                backtest_assignments_path=backtest_assignments_path,
+                backtest_fold_id=backtest_fold_id,
+                parent_vocab=parent_vocab,
+            )
+        return outer_cache["ds"]
+
+    @torch.no_grad()
+    def score_outer():
+        """Collective: every rank must call. Returns the held-out predictions on rank 0, else None."""
+        outer_ds = outer_dataset()
+        # strided shards without DistributedSampler padding, so every row is predicted exactly once
+        loader = DataLoader(outer_ds, batch_size=args.batch_size,
+                            sampler=list(range(rank, len(outer_ds), world_size)), num_workers=0)
+        # bypass the DDP wrapper: shards may differ by one batch, and DDP's forward can issue
+        # collectives that would then deadlock
+        net = getattr(model, "module", model)
+        net.eval()
+        rows, total_preds, rank_preds = [], [], []
+        for xb, yb in loader:
+            xb = {k: v.to(device, non_blocking=True) for k, v in xb.items()}
+            total_pred, rank_pred = _prediction_tensors(net(xb))
+            rows.append(yb["row_index"].to(device).long())
+            total_preds.append(total_pred.squeeze(-1).float())
+            rank_preds.append(rank_pred.squeeze(-1).float())
+
+        def gather(t):
+            sizes = [torch.zeros(1, dtype=torch.long, device=device) for _ in range(world_size)]
+            dist.all_gather(sizes, torch.tensor([t.shape[0]], device=device))
+            padded = torch.zeros(int(max(n.item() for n in sizes)), device=device, dtype=t.dtype)
+            padded[:t.shape[0]] = t
+            parts = [torch.zeros_like(padded) for _ in range(world_size)]
+            dist.all_gather(parts, padded)
+            return torch.cat([parts[i][:int(sizes[i].item())] for i in range(world_size)]).cpu().numpy()
+
+        row_index = gather(torch.cat(rows))
+        total, rank_pred = gather(torch.cat(total_preds)), gather(torch.cat(rank_preds))
+        if not is_main(rank):
+            return None
+        if args.scale_targets and y_scalers and "total" in y_scalers:
+            total = y_scalers["total"].inverse_transform(total)
+            rank_pred = y_scalers["total"].inverse_transform(rank_pred)
+        gathered = pd.DataFrame({"row_index": row_index, "Pred": total, "RankPred": rank_pred})
+        meta = outer_ds.meta.loc[:, ["row_index", "id", "Env", "Hybrid", "parent1", "parent2"]]
+        return order_outer_predictions(gathered, meta, outer_ds.y_data["Yield_Mg_ha"].to_numpy(dtype=float))
 
     ### training loop ###
     for epoch_num in range(max_epochs):
@@ -766,18 +1096,17 @@ def main():
                     _debug_sync_probe(True, rank, "rank_pred", rank_pred)
                     _debug_sync_probe(True, rank, "total_pred", total_pred)
                 loss_total, loss_parts = loss_function(rank_pred, y_true, env_id=env_id)
-                if calibration_enabled and cal_weight > 0.0:
-                    if envccc_weight:
-                        cal_envccc = envwise_ccc(total_pred, y_true, env_id=env_id)
-                        loss_total = loss_total + cal_weight * float(envccc_weight) * cal_envccc
-                        loss_parts["cal_envccc"] = float(cal_envccc.detach().item())
-                        loss_parts["cal_envccc_weight_eff"] = cal_weight * float(envccc_weight)
-                    if huber_weight:
-                        cal_huber = F.smooth_l1_loss(total_pred, y_true)
-                        loss_total = loss_total + cal_weight * float(huber_weight) * cal_huber
-                        loss_parts["cal_huber"] = float(cal_huber.detach().item())
-                        loss_parts["cal_huber_weight_eff"] = cal_weight * float(huber_weight)
-                
+
+                # The same ranking loss toward the second target, on the rows that have one.
+                if train_ds.has_distill_targets:
+                    distill_term = masked_ranking_term(
+                        loss_function, rank_pred,
+                        yb["y_distill"].to(device, non_blocking=True).float(),
+                        yb["distill_mask"].to(device, non_blocking=True), env_id,
+                    )
+                    loss_total = loss_total + distill_weight * distill_term
+                    loss_parts["distill"] = float(distill_term.detach())
+
                 # Add contrastive loss if enabled (with warmup).
                 if use_g_contrastive or use_e_contrastive:
                     if epoch_num >= contrastive_warmup_epochs:
@@ -822,7 +1151,22 @@ def main():
                             loss_parts["contrastive_e"] = 0.0
                             loss_parts["contrastive_weight_eff_e"] = 0.0
                         loss_parts["contrastive"] = 0.0
-                
+
+                # Calibration terms go after the contrastive term, as at 08b0ee5 (j4227430), so
+                # the frozen recipe sums its loss in the same order.
+                if calibration_enabled and cal_weight > 0.0:
+                    if envccc_weight:
+                        cal_envccc = envwise_ccc(total_pred, y_true, env_id=env_id)
+                        loss_total = loss_total + cal_weight * float(envccc_weight) * cal_envccc
+                        loss_parts["cal_envccc"] = float(cal_envccc.detach().item())
+                        loss_parts["cal_envccc_weight_eff"] = cal_weight * float(envccc_weight)
+                    if huber_weight:
+                        cal_huber = F.huber_loss(total_pred.float(), y_true.float(), reduction="mean",
+                                                 delta=float(huber_delta))
+                        loss_total = loss_total + cal_weight * float(huber_weight) * cal_huber
+                        loss_parts["cal_huber"] = float(cal_huber.detach().item())
+                        loss_parts["cal_huber_weight_eff"] = cal_weight * float(huber_weight)
+
                 moe_aux_loss = getattr(model.module, "moe_aux_loss", None)
                 if moe_aux_loss is not None:
                     # Don't detach - gradients need to flow to gate network for load balancing
@@ -1029,90 +1373,13 @@ def main():
             elif not math.isfinite(best_val_env_pcc) and (val_loss_value < best_val_loss):
                 improved = True
 
-            if improved:
+            if leo_selection_closed_epoch is not None:
+                pass  # training on past early stopping: best_leo.pt keeps the recipe's choice
+            elif improved:
                 best_val_loss = val_loss_value
                 best_val_env_pcc = val_env_pcc
                 last_improved = 0
-                # collect env scaler and y scalers
-                env_scaler_payload = {
-                    "mean": env_scaler.mean_.tolist(),
-                    "scale": env_scaler.scale_.tolist(),
-                    "var": env_scaler.var_.tolist(),
-                    "n_features_in": int(train_ds.scaler.n_features_in_),
-                    "feature_names_in": list(train_ds.e_cols)
-                }
-
-                label_scalers_payload = None
-                if hasattr(train_ds, 'label_scalers') and train_ds.label_scalers:
-                    label_scalers_payload = {
-                        k: {"mean": float(v.mean), "std": float(v.std)}
-                        for k, v in train_ds.label_scalers.items()
-                    }
-                marker_stats_payload = None
-                if getattr(train_ds, "marker_stats", None):
-                    marker_stats_payload = {
-                        "p": train_ds.marker_stats["p"].tolist(),
-                        "scale": train_ds.marker_stats["scale"].tolist(),
-                        "valid": train_ds.marker_stats["valid"].tolist(),
-                        "columns": list(train_ds.marker_stats["columns"]),
-                    }
-
-                ckpt = {
-                    "model": model.module.state_dict(),
-                    "optimizer": optimizer.state_dict(),
-                    "epoch": epoch_num,
-                    "val_loss": val_loss_value,
-                    "val_env_avg_pearson": val_env_pcc,
-                    "config": {
-                        "g_enc": args.g_enc,
-                        "e_enc": args.e_enc,
-                        "ld_enc": args.ld_enc,
-                        "gxe_enc": args.gxe_enc,
-                        "g_encoder_type": g_encoder_type,
-                        "full_transformer": args.full_transformer,
-                        "full_tf_mlp_type": full_tf_mlp_type,
-                        "block_size": config.block_size,
-                        "n_env_fts": config.n_env_fts,
-                        "g_layers": args.g_layers,
-                        "ld_layers": args.ld_layers,
-                        "mlp_layers": args.mlp_layers,
-                        "gxe_layers": args.gxe_layers,
-                        "n_head": args.heads,
-                        "n_embd": args.emb_size,
-                        "moe_num_experts": moe_num_experts,
-                        "moe_top_k": moe_top_k,
-                        "moe_expert_hidden_dim": moe_expert_hidden_dim,
-                        "moe_shared_expert": moe_shared_expert,
-                        "moe_shared_expert_hidden_dim": moe_shared_expert_hidden_dim,
-                        "moe_loss_weight": moe_loss_weight,
-                        "g_input_type": g_input_type,
-                        "env_categorical_mode": env_categorical_mode,
-                        "env_cat_embeddings": (env_categorical_mode == "onehot"),
-                        "val_scheme": val_scheme,
-                        "proxy_tester": proxy_tester if val_scheme == "proxy_same_tester" else None,
-                        "proxy_holdout_frac": proxy_holdout_frac if val_scheme == "proxy_same_tester" else None,
-                        "proxy_validation_mode": proxy_validation_mode,
-                        "proxy_disjoint_from_leo": proxy_disjoint_from_leo,
-                        "proxy_diagnostic_info": (
-                            proxy_val_ds.proxy_info
-                            if proxy_val_ds is not None and proxy_val_ds.proxy_info is not None
-                            else None
-                        ),
-                        "loss": args.loss,
-                        "loss_weights": args.loss_weights,
-                        "scale_targets": args.scale_targets,
-                        "calibration_mode": calibration_mode,
-                        "use_parent_embeddings": use_parent_embeddings,
-                        "use_dual_channel": use_dual_channel,
-                        "n_parents": train_ds.n_parents,
-                    },
-                    "env_scaler": env_scaler_payload,
-                    "y_scalers": label_scalers_payload,
-                    "marker_stats": marker_stats_payload,
-                    "parent_vocab": parent_vocab,
-                    "run": {"id": run.id if 'run' in locals() else None,
-                            "name": wandb_run_name}
-                }
+                ckpt = _build_checkpoint(epoch_num, val_loss_value, val_env_pcc)
                 ckpt_path = Path("checkpoints") / wandb_run_name / f"checkpoint_{epoch_num:04d}.pt"
                 torch.save(ckpt, ckpt_path)
                 shutil.copy2(ckpt_path, run_ckpt_dir / "best_leo.pt")
@@ -1159,13 +1426,53 @@ def main():
             else:
                 last_improved += 1
                 print(f"Validation has not improved in {last_improved} steps")
-        
+
+            if epoch_num in checkpoint_epochs:
+                torch.save(_build_checkpoint(epoch_num, val_loss_value, val_env_pcc),
+                           run_ckpt_dir / f"epoch_{epoch_num:04d}.pt")
+
+        if diagnostics_interval and (epoch_num % diagnostics_interval == 0 or epoch_num in checkpoint_epochs):
+            diagnostic_log = {"epoch": epoch_num}
+            for name, (dataset, panel, collection, _) in diagnostic_panels.items():
+                collected = collect_panel_predictions(model, dataset, collection,
+                                                      batch_size=args.batch_size, device=device)
+                if is_main(rank):
+                    frame = collected[collected.dataset_index.isin(panel.dataset_index)].copy()
+                    frame.to_csv(diagnostic_dir / f"epoch_{epoch_num:04d}_{name}_predictions.csv.gz", index=False)
+                    collected.to_csv(diagnostic_dir / f"epoch_{epoch_num:04d}_{name}_interaction_predictions.csv.gz", index=False)
+                    for head, column in (("total", "Pred"), ("rank", "RankPred")):
+                        scored = frame.assign(Pred=frame[column])
+                        scores, env_scores = diagnostic_metrics(scored, train_ds.meta, rank_only=head == "rank")
+                        stem = diagnostic_dir / f"epoch_{epoch_num:04d}_{name}_{head}"
+                        scores.to_csv(f"{stem}_scores.csv", index=False)
+                        env_scores.to_csv(f"{stem}_per_env.csv", index=False)
+                        rectangles = interaction_contrasts(collected.assign(Pred=collected[column]), diagnostic_interactions[name])
+                        rectangles.to_csv(f"{stem}_interactions.csv.gz", index=False)
+                        interaction_rows = []
+                        for scope, values in [("all", rectangles), ("within_tester", rectangles[rectangles.same_tester])]:
+                            direct = summarize_interactions(values, rank_only=head == "rank")
+                            interaction_rows.append({"scope": scope, **direct})
+                        pd.DataFrame(interaction_rows).to_csv(f"{stem}_interaction_scores.csv", index=False)
+                        if head == "total":
+                            diagnostic_log.update(_wandb_panel_metrics(name, scores, interaction_rows))
+                    print(f"[DIAGNOSTICS] epoch={epoch_num} panel={name} rows={len(frame)} "
+                          f"total_env_pcc={diagnostic_log.get(f'diagnostics/{name}/total/all/env_pcc', np.nan):.5f}", flush=True)
+            if is_main(rank):
+                wandb.log(diagnostic_log)
+
         # create a stop flag so all ranks stop training
         stop_flag = torch.tensor([0], device=device)
         if is_main(rank):
             if last_improved > early_stop:
-                print(f"*** no improvement for {early_stop} steps, stopping ***")
-                stop_flag[0] = 1
+                if leo_selection_closed_epoch is None:
+                    leo_selection_closed_epoch = epoch_num
+                    run.summary["leo_selection_closed_epoch"] = int(epoch_num)
+                    if epoch_num < min_epochs:
+                        print(f"*** no improvement for {early_stop} steps at epoch {epoch_num}: best_leo.pt is "
+                              f"final; training on to epoch {min_epochs} for fixed-epoch checkpoints ***")
+                if epoch_num >= min_epochs:
+                    print(f"*** no improvement for {early_stop} steps, stopping ***")
+                    stop_flag[0] = 1
         # broadcast stop flag to all ranks
         dist.broadcast(stop_flag, src=0)
         if stop_flag.item() == 1:
@@ -1180,6 +1487,38 @@ def main():
                 f"val_total_env_mse={val_total_env_mse:.5f} | best_env_pcc={best_val_env_pcc:.5f} | "
                 f"elapsed={elapsed:.2f}m"
             )
+
+    if val_scheme == "backtest":
+        # score best_leo.pt and every fixed-epoch checkpoint on the fold's held-out rows, once each
+        dist.barrier()  # rank 0 has finished writing the checkpoints
+        fold_ckpt_dir = Path("checkpoints") / wandb_run_name  # run_ckpt_dir exists on rank 0 only
+        backtest_dir = fold_ckpt_dir / "backtest"
+        checkpoints = {"leo": "best_leo.pt"}
+        for epoch in sorted(checkpoint_epochs):
+            if (fold_ckpt_dir / f"epoch_{epoch:04d}.pt").exists():
+                checkpoints[f"epoch_{epoch:04d}"] = f"epoch_{epoch:04d}.pt"
+        scored = {}
+        for name, filename in checkpoints.items():
+            ckpt = torch.load(fold_ckpt_dir / filename, map_location=device, weights_only=False)
+            getattr(model, "module", model).load_state_dict(ckpt["model"])
+            predictions = score_outer()
+            if is_main(rank):
+                backtest_dir.mkdir(parents=True, exist_ok=True)
+                predictions.assign(
+                    fold_id=backtest_fold_id, seed=args.seed, selector=name, checkpoint_epoch=int(ckpt["epoch"])
+                ).to_csv(backtest_dir / f"outer_oof_predictions_{name}.csv", index=False)
+                metrics, _ = prediction_metrics(predictions)
+                scored[name] = {"checkpoint_epoch": int(ckpt["epoch"]), "env_pcc": metrics["env_pcc"],
+                                "n_rows": int(len(predictions))}
+                print(f"[BACKTEST] fold={backtest_fold_id} {name} (epoch {int(ckpt['epoch'])}): "
+                      f"held-out env_pcc={metrics['env_pcc']:.5f} over {len(predictions)} rows")
+        if is_main(rank):
+            with open(backtest_dir / "backtest_result.json", "w") as f:
+                json.dump({"run_name": wandb_run_name, "fold_id": backtest_fold_id, "seed": int(args.seed),
+                           "full_data": bool(full_data), "last_epoch": int(epoch_num),
+                           "fold": train_ds.backtest_info, "checkpoints": scored}, f, indent=2, sort_keys=True)
+            for name, result in scored.items():
+                run.summary[f"backtest/{name}/env_pcc"] = result["env_pcc"]
 
     dist.barrier()
     if is_main(rank):
